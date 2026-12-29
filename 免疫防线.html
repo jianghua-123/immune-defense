@@ -1,0 +1,1967 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>免疫防线 - 人体免疫系统模拟射击</title>
+<style>
+    body, html {
+        margin: 0; padding: 0; width: 100%; height: 100%;
+        background-color: #05070f; overflow: hidden;
+        touch-action: none;
+        -webkit-tap-highlight-color: transparent;
+        font-family: "KaiTi", "STKaiti", "楷体", "楷体_GB2312", serif;
+    }
+    canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<audio id="bgm" loop></audio>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+// ==========================================
+// 1. 自创 8-bit WAV 音乐生成器（免疫防线主题曲）
+//    升级为更紧张的史诗合成波风格
+// ==========================================
+function createBgmBase64() {
+    try {
+        var sampleRate = 22050, duration = 4, numSamples = sampleRate * duration;
+        var buffer = new ArrayBuffer(44 + numSamples * 2);
+        var view = new DataView(buffer);
+        function writeString(view, offset, string) {
+            for (var i = 0; i < string.length; i++) view.setUint8(offset + i, string.charCodeAt(i));
+        }
+        writeString(view, 0, 'RIFF');
+        view.setUint32(4, 36 + numSamples * 2, true);
+        writeString(view, 8, 'WAVE');
+        writeString(view, 12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeString(view, 36, 'data');
+        view.setUint32(40, numSamples * 2, true);
+
+        var bassNotes = [73.42, 73.42, 87.31, 87.31, 98.00, 98.00, 110.00, 110.00,
+                         73.42, 73.42, 87.31, 87.31, 98.00, 98.00, 110.00, 110.00];
+        var leadNotes = [293.66, 293.66, 349.23, 349.23, 392.00, 392.00, 440.00, 440.00,
+                         293.66, 293.66, 349.23, 349.23, 392.00, 392.00, 440.00, 440.00];
+        var padNotes  = [146.83, 146.83, 174.61, 174.61, 196.00, 196.00, 220.00, 220.00,
+                         146.83, 146.83, 174.61, 174.61, 196.00, 196.00, 220.00, 220.00];
+
+        var offset = 44;
+        for (var i = 0; i < numSamples; i++) {
+            var t = i / sampleRate;
+            var step = Math.floor(t * 8) % 16;
+            var bassFreq = bassNotes[step];
+            var leadFreq = leadNotes[step];
+            var padFreq  = padNotes[step];
+
+            var bass = Math.sin(2 * Math.PI * bassFreq * t) * 0.5;
+            bass += Math.sin(2 * Math.PI * bassFreq * 2 * t) * 0.25;
+            bass += Math.sin(2 * Math.PI * bassFreq * 0.5 * t) * 0.25;
+
+            var lead = Math.sin(2 * Math.PI * leadFreq * t) * 0.35;
+            lead += Math.sin(2 * Math.PI * leadFreq * 1.5 * t) * 0.15;
+            lead += Math.sin(2 * Math.PI * leadFreq * 2.0 * t) * 0.10;
+
+            var pad = Math.sin(2 * Math.PI * padFreq * t) * 0.20;
+            pad += Math.sin(2 * Math.PI * padFreq * 1.01 * t) * 0.10;
+
+            var perc = 0;
+            var percPhase = (t * 8) % 1;
+            if (percPhase < 0.1) {
+                perc = Math.sin(2 * Math.PI * 150 * t) * 0.2 * (1 - percPhase * 10);
+            }
+
+            var dynamic = 1.0;
+            if (t < 2.0) {
+                dynamic = 0.7 + t * 0.15;
+            } else {
+                dynamic = 1.0 + Math.sin((t - 2.0) * 4) * 0.1;
+            }
+
+            var sample = (bass * 0.6 + lead * 0.8 + pad * 0.4 + perc * 0.5) * dynamic;
+            sample = Math.max(-1, Math.min(1, sample));
+
+            var intSample = Math.floor(sample * 32767);
+            view.setInt16(offset, intSample, true);
+            offset += 2;
+        }
+
+        var binary = '';
+        var bytes = new Uint8Array(buffer);
+        for (var i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+        return 'data:audio/wav;base64,' + window.btoa(binary);
+    } catch(e) { return null; }
+}
+
+// ==========================================
+// 2. 游戏主逻辑（手机优先 + 三页关卡介绍 + 自适应字号）
+// ==========================================
+window.onload = function() {
+    var canvas = document.getElementById('gameCanvas');
+    var ctx = canvas.getContext('2d');
+    var W = Math.min(window.innerWidth, 480), H = window.innerHeight;
+    canvas.width = W; canvas.height = H;
+
+    var FONT = '"KaiTi", "STKaiti", "楷体", "楷体_GB2312", serif';
+
+    // 自适应字号系数（手机优先）
+    var S = Math.min(W, H) / 480;
+    function fs(size) { return Math.max(11, Math.round(size * S)); }
+
+    var bgmElement = document.getElementById('bgm');
+    var bgmData = createBgmBase64();
+    if (bgmData) bgmElement.src = bgmData;
+
+    var mode = "menu";
+    var game_mode = "endless";
+    var t = 0, score = 0, best = 0;
+    var level = 1, xp = 0, xp_next = 150;
+    var stage = 1, kill_count = 0, kills_needed = 15;
+    var is_boss_stage = false, boss = null;
+    var energy = 50, max_energy = 100;
+    var shake = 0, over_timer = 0, new_record = false, spawn_timer = 1.2, ast_spawn_timer = 3.0;
+
+    var organs_lit = [false,false,false,false,false,false,false,false,false];
+    var skin_unlocked = false;
+    var clear_timer = 0, banner_t = 0;
+    var glitch_t = 0, glitch_cd = 8;
+    var fog_blobs = [], scene_decor = [], pickups = [];
+    var wall_margin = 0;
+    var menu_buttons = [];
+
+    var intro_step = 0; // 0:第几关 1:关卡介绍 2:Boss介绍
+
+    try {
+        best = parseInt(localStorage.getItem('xw_best') || '0', 10) || 0;
+        skin_unlocked = localStorage.getItem('xw_skin') === '1';
+    } catch(e) {}
+
+    var player = null;
+    var p_bullets = [], e_bullets = [], enemies = [], asteroids = [], particles = [], upgrade_options = [];
+    var stars = [];
+    var buttons = [], bar_rect = null;
+    var dragging = false, last_mouse_x = 0, last_mouse_y = 0;
+    var keys = {};
+    var paused = false;
+    var pause_btn = null;
+    var home_btn = null;
+
+    var LEVELS = [
+        { name: "皮肤屏障·表层入侵", organ: "皮肤", diff: "新手入门·简单",
+          story: "低致病性漂浮病毒突破皮肤角质层屏障，附着毛孔快速繁殖，朗格汉斯细胞发出炎症信号，局部皮肤泛红发炎，是免疫应答的初始征兆。",
+          mech: "病毒移动缓慢、复制稀疏，适合抗体战机熟悉清除节奏。",
+          repair: "角质层与黏膜屏障已修复，外部病毒入侵通道被阻断。",
+          bg: { top: "#241610", bottom: "#4a2e1c", accent: "#f0c8a0", decor: "skin" },
+          kills: 12, spawn: 1.5, weights: [0.75, 0.22, 0.03], bullet: 0.8, flags: {},
+          boss: { name: "表皮糜烂病毒聚合体", hp: 220, r: 34, pattern: "spread_slow" } },
+        { name: "呼吸系统·肺叶沦陷", organ: "肺", diff: "入门进阶·简单",
+          story: "空气传播病毒沿呼吸道侵入肺泡，突破黏液纤毛清除系统，肺泡巨噬细胞被大量消耗，气体交换受阻，人体出现缺氧与咳嗽。",
+          mech: "气流扰动会轻微偏移抗体战机走位，病毒顺气流成群冲刺，弹幕以直线气流弹为主。",
+          repair: "呼吸道黏液纤毛清除功能恢复，肺泡巨噬细胞重新布防。",
+          bg: { top: "#26121a", bottom: "#4d2433", accent: "#ff9eb8", decor: "lung" },
+          kills: 15, spawn: 1.35, weights: [0.60, 0.33, 0.07], bullet: 0.9, flags: { wind: 1 },
+          boss: { name: "窒息毒株聚合体", hp: 340, r: 40, pattern: "airwave" } },
+        { name: "循环系统·血河肆虐", organ: "心脉", diff: "普通难度",
+          story: "病毒突破肺屏障进入血液循环，随血流播散全身，补体系统与 NK 细胞持续消耗，血细胞被侵蚀，机体供氧与营养运输紊乱。",
+          mech: "血流带动病毒高速移动，狭窄血管通道限制走位，补体反应使躲避难度上升。",
+          repair: "血液流域已净化，补体系统与循环运输功能恢复。",
+          bg: { top: "#1a0508", bottom: "#3d0a12", accent: "#ff4d5e", decor: "blood" },
+          kills: 18, spawn: 1.2, weights: [0.50, 0.38, 0.12], bullet: 1.0, flags: { flow: 1, narrow: 1 },
+          boss: { name: "溶血病毒核心聚合体", hp: 470, r: 40, pattern: "chain" } },
+        { name: "消化系统·胃部腐蚀", organ: "胃", diff: "普通难度",
+          story: "饮食携带的病毒抵御胃酸屏障后疯狂复制，破坏胃黏膜免疫防线，引发胃痛、反酸与消化紊乱，胃壁蠕动节律被打乱。",
+          mech: "胃壁周期性蠕动挤压战斗空域，酸性环境持续消耗黏膜屏障与 ATP 能量。",
+          repair: "胃黏膜免疫屏障已修复，胃酸与消化功能恢复。",
+          bg: { top: "#12140a", bottom: "#2c3312", accent: "#a8e04d", decor: "stomach" },
+          kills: 20, spawn: 1.15, weights: [0.45, 0.40, 0.15], bullet: 1.0, flags: { squeeze: 1, acid: 1 },
+          boss: { name: "溃烂胃毒母巢聚合体", hp: 600, r: 46, pattern: "acid" } },
+        { name: "消化系统·肠道寄生", organ: "肠", diff: "中等难度",
+          story: "残余病毒突破胃部防线，附着肠壁绒毛寄生繁殖，派尔集合淋巴结被激活，肠道菌群失衡，营养吸收受阻并引发腹泻。",
+          mech: "通道曲折狭窄，病毒吸附肠壁隐匿刷新，突袭性强，注意两侧盲区。",
+          repair: "肠道寄生病毒已清除，派尔集合淋巴结与菌群平衡恢复。",
+          bg: { top: "#1c1008", bottom: "#3a2410", accent: "#e8a86b", decor: "intestine" },
+          kills: 22, spawn: 1.1, weights: [0.42, 0.40, 0.18], bullet: 1.05, flags: { ambush: 1, narrow: 1 },
+          boss: { name: "肠蚀寄生菌群聚合体", hp: 740, r: 44, pattern: "split" } },
+        { name: "代谢系统·肝脏毒变", organ: "肝", diff: "中等偏难",
+          story: "毒素病毒堆积肝脏，突破库普弗细胞解毒防线，糖原储存与毒素分解功能受损，代谢废物淤积，免疫力持续下降。",
+          mech: "随机刷新毒素浓雾遮挡视野，精英病变细胞数量大幅增加。",
+          repair: "肝脏代谢系统已净化，库普弗细胞解毒功能恢复。",
+          bg: { top: "#160a08", bottom: "#33150e", accent: "#c86b4d", decor: "liver" },
+          kills: 25, spawn: 1.0, weights: [0.32, 0.42, 0.26], bullet: 1.1, flags: { fog: 1 },
+          boss: { name: "肝衰变异毒株聚合体", hp: 920, r: 46, pattern: "toxin" } },
+        { name: "泌尿系统·肾脏堵塞", organ: "肾", diff: "困难难度",
+          story: "病毒堵塞肾小球滤过通道、破坏肾小管重吸收，代谢废物无法排出，尿路黏膜免疫被压制，体内毒素淤积加重。",
+          mech: "肾小球滤网间歇性封锁空域，触碰带电滤网会损伤细胞活性；弹幕密集且速度快，需精准走位。",
+          repair: "肾脏滤过系统已疏通，尿路黏膜免疫与排毒能力恢复。",
+          bg: { top: "#0e1216", bottom: "#24303a", accent: "#8fd8e8", decor: "kidney" },
+          kills: 28, spawn: 0.95, weights: [0.30, 0.42, 0.28], bullet: 1.25, flags: { filters: 1 },
+          boss: { name: "肾堵病灶核心聚合体", hp: 1120, r: 46, pattern: "barrier" } },
+        { name: "神经系统·神经紊乱", organ: "神经", diff: "噩梦难度",
+          story: "终极病毒突破血脑屏障，干扰神经信号传导，小胶质细胞过度激活引发神经炎症，人体感知与调节功能失控，全身防线濒临崩塌。",
+          mech: "随机触发信号紊乱，短暂颠倒操作方向；闪电状高速弹幕密集覆盖，容错率极低。",
+          repair: "血脑屏障与神经信号传导已修复，小胶质细胞恢复稳态。",
+          bg: { top: "#0a0c12", bottom: "#1c2230", accent: "#c0d0ff", decor: "neural" },
+          kills: 30, spawn: 0.9, weights: [0.28, 0.42, 0.30], bullet: 1.4, flags: { invert: 1 },
+          boss: { name: "神经错乱原体聚合体", hp: 1380, r: 42, pattern: "neural" } },
+        { name: "免疫中枢·终极决战", organ: "免疫", diff: "终极大关·地狱",
+          story: "所有溃败病毒残体汇聚淋巴结，融合成终极超级病毒，T/B 细胞协同防御被突破，细胞因子风暴席卷全身，发起最终决战！",
+          mech: "融合前八关全部机制：气流、挤压、浓雾、滤网、操作紊乱轮番上阵，全程高压战斗。",
+          repair: "全身病毒已彻底清除，免疫中枢重建稳态，九大防线全部光复。",
+          bg: { top: "#0c0818", bottom: "#241436", accent: "#ffd24d", decor: "final" },
+          kills: 35, spawn: 0.85, weights: [0.25, 0.40, 0.35], bullet: 1.45,
+          flags: { wind: 1, squeeze: 1, fog: 1, invert: 1, filters: 1 },
+          boss: { name: "全域崩坏超级病毒聚合体", hp: 2200, r: 56, pattern: "final" } }
+    ];
+
+    var NORMAL_UPGRADES = [
+        { name: "多重抗原结合", desc: "抗体弹数量 +1", color: "#4dd2ff", apply: function(p) { p.bullet_count += 1; } },
+        { name: "高频分泌", desc: "清除射速提升 15%", color: "#4dffa8", apply: function(p) { p.fire_rate = Math.max(0.04, p.fire_rate * 0.85); } },
+        { name: "高亲和力抗体", desc: "抗体弹伤害 +1", color: "#ff6bff", apply: function(p) { p.damage += 1; } },
+        { name: "细胞膜强化", desc: "细胞活性上限 +1 并回满", color: "#ff5a7a", apply: function(p) { p.max_hp += 1; p.hp = p.max_hp; } },
+        { name: "代谢加速", desc: "移动速度 +20%", color: "#ffe14d", apply: function(p) { p.speed *= 1.2; } },
+        { name: "ATP 循环", desc: "ATP 能量回复 +50%", color: "#a4ff4d", apply: function(p) { p.energy_regen *= 1.5; } }
+    ];
+
+    var FORM_EVOLUTIONS = {
+        3: [
+            { name: "巨噬细胞", desc: "【免疫进化】变宽细胞体，自带散射吞噬", color: "#4dffa8", form: 2, apply: function(p) { p.bullet_count += 1; p.damage += 1; } },
+            { name: "树突状细胞", desc: "【免疫进化】提升细胞活性并回满", color: "#ff5a7a", form: 2, apply: function(p) { p.max_hp += 2; p.hp = p.max_hp; p.speed *= 0.9; } },
+            { name: "中性粒细胞", desc: "【免疫进化】大幅提升射速与移速", color: "#ffe14d", form: 2, apply: function(p) { p.fire_rate *= 0.7; p.speed *= 1.3; } }
+        ],
+        6: [
+            { name: "NK 细胞", desc: "【免疫进化】巨型细胞体，抗体弹穿透", color: "#c76bff", form: 3, apply: function(p) { p.bullet_count += 2; p.damage += 2; p.pierce = true; } },
+            { name: "细胞毒性 T 细胞", desc: "【免疫进化】极速清除与超高移速", color: "#4dd2ff", form: 3, apply: function(p) { p.fire_rate *= 0.6; p.speed *= 1.5; } },
+            { name: "B 细胞", desc: "【免疫进化】每秒自动恢复黏膜屏障", color: "#ffaa00", form: 3, apply: function(p) { p.auto_shield = true; p.max_hp += 2; p.hp = p.max_hp; } }
+        ],
+        9: [
+            { name: "记忆 T 细胞", desc: "【免疫进化】巨型光翼，抗体弹带爆炸", color: "#ffffff", form: 4, apply: function(p) { p.explosive = true; p.damage += 3; p.bullet_count += 2; } },
+            { name: "浆细胞", desc: "【免疫进化】抗体弹自动追踪病毒", color: "#ff6bff", form: 4, apply: function(p) { p.homing = true; p.fire_rate *= 0.8; } },
+            { name: "免疫记忆细胞", desc: "【免疫进化】全属性大幅提升", color: "#ffe14d", form: 4, apply: function(p) { p.max_hp += 3; p.hp = p.max_hp; p.damage += 4; p.speed *= 1.2; } }
+        ]
+    };
+
+    function rand(min, max) { return Math.random() * (max - min) + min; }
+    function dist(x1, y1, x2, y2) { var dx = x1 - x2, dy = y1 - y2; return Math.sqrt(dx*dx + dy*dy); }
+    function curLevel() { return LEVELS[Math.min(stage, 9) - 1]; }
+    function hasFlag(f) { return game_mode === "campaign" && !!curLevel().flags[f]; }
+
+    for (var i = 0; i < 80; i++) {
+        stars.push({ x: rand(0, W), y: rand(0, H), z: rand(0.5, 2.0) });
+    }
+
+    function layoutUI() {
+        var n = 4, gap = 12, size = 56;
+        var total_w = size * n + gap * (n - 1);
+        var x0 = (W - total_w) / 2;
+        var cy = H - 60;
+        buttons = [];
+        var SKILLS = [
+            { id: "shield", label: "屏", cost: 30, color: "#4dd2ff" },
+            { id: "invincible", label: "噬", cost: 45, color: "#ffe14d" },
+            { id: "boost", label: "速", cost: 20, color: "#4dffa8" },
+            { id: "bomb", label: "爆", cost: 60, color: "#ff6bff" }
+        ];
+        for (var i = 0; i < n; i++) {
+            buttons.push({
+                id: SKILLS[i].id, label: SKILLS[i].label, cost: SKILLS[i].cost, color: SKILLS[i].color,
+                x: x0 + i * (size + gap) + size / 2, y: cy, r: size / 2
+            });
+        }
+        bar_rect = { x: x0, y: cy - size / 2 - 22, w: total_w, h: 8 };
+        menu_buttons = [
+            { id: "endless", x: W / 2 - 130, y: H * 0.56, w: 260, h: 58, color: "#4dd2ff",
+              title: "无尽感染区", sub: "无限病毒潮 · 挑战清除积分" },
+            { id: "campaign", x: W / 2 - 130, y: H * 0.56 + 78, w: 260, h: 58, color: "#ffd24d",
+              title: "防线模式", sub: "九大人体防线 · 递进清除" }
+        ];
+        pause_btn = { x: W - 44, y: 14, r: 20 };
+        home_btn = { x: W / 2, y: H * 0.42 + 20, r: 24 };
+    }
+    layoutUI();
+
+    function startGame(m) {
+        game_mode = m;
+        mode = "playing";
+        t = 0; score = 0; level = 1; xp = 0; xp_next = 150;
+        stage = 1; kill_count = 0; kills_needed = 15;
+        is_boss_stage = false; boss = null;
+        energy = 50; shake = 0; over_timer = 0; new_record = false;
+        spawn_timer = 1.2; ast_spawn_timer = 3.0;
+        p_bullets = []; e_bullets = []; enemies = []; asteroids = []; particles = []; pickups = [];
+        organs_lit = [false,false,false,false,false,false,false,false,false];
+        glitch_t = 0; glitch_cd = rand(6, 10); fog_blobs = []; wall_margin = 0; banner_t = 0;
+        paused = false;
+        intro_step = 0;
+        player = {
+            x: W / 2, y: H - 190, r: 13, hp: 3, max_hp: 3,
+            shield: 0, inv: 1.5, boost: 0, fire_cd: 0,
+            bullet_count: 1, fire_rate: 0.1, damage: 1, speed: 430, energy_regen: 6.0,
+            form: 1, pierce: false, explosive: false, homing: false, auto_shield: false,
+            golden: skin_unlocked
+        };
+        dragging = false;
+        if (game_mode === "campaign") { initScene(); mode = "levelintro"; intro_step = 0; }
+        try { bgmElement.play(); } catch(e) {}
+    }
+
+    function beginStage() {
+        var L = curLevel();
+        kill_count = 0; kills_needed = L.kills;
+        is_boss_stage = false; boss = null;
+        p_bullets = []; e_bullets = []; enemies = []; asteroids = []; pickups = [];
+        spawn_timer = 1.5; ast_spawn_timer = 3.5;
+        glitch_t = 0; glitch_cd = rand(6, 10); fog_blobs = [];
+        player.x = W / 2; player.y = H - 190; player.inv = 2.0;
+        initScene();
+        banner_t = 2.6;
+        paused = false;
+        mode = "playing";
+    }
+
+    function initScene() {
+        scene_decor = [];
+        var L = curLevel(), kind = L.bg.decor;
+        var i;
+        if (kind === "skin") {
+            for (i = 0; i < 26; i++) scene_decor.push({ x: rand(0, W), y: rand(0, H), r: rand(3, 9), s: rand(12, 26) });
+        } else if (kind === "lung") {
+            for (i = 0; i < 18; i++) scene_decor.push({ x: rand(0, W), y: rand(0, H), r: rand(8, 20), s: rand(10, 22), ph: rand(0, 6.28) });
+        } else if (kind === "blood") {
+            for (i = 0; i < 22; i++) scene_decor.push({ x: rand(0, W), y: rand(0, H), r: rand(6, 13), s: rand(160, 300) });
+        } else if (kind === "stomach") {
+            for (i = 0; i < 5; i++) scene_decor.push({ y: H * 0.35 + i * 60, ph: rand(0, 6.28) });
+        } else if (kind === "intestine") {
+            for (i = 0; i < 30; i++) scene_decor.push({ side: i % 2, y: rand(0, H), len: rand(10, 24), s: rand(20, 40) });
+        } else if (kind === "liver") {
+            for (i = 0; i < 24; i++) scene_decor.push({ x: rand(0, W), y: rand(0, H), r: rand(10, 22), ph: rand(0, 6.28) });
+        } else if (kind === "kidney") {
+            for (i = 0; i < 30; i++) scene_decor.push({ x: rand(0, W), y: rand(0, H), r: rand(4, 9), s: rand(15, 35) });
+        } else if (kind === "neural") {
+            for (i = 0; i < 16; i++) scene_decor.push({ x: rand(0, W), y: rand(0, H), ph: rand(0, 6.28) });
+        } else if (kind === "final") {
+            for (i = 0; i < 12; i++) scene_decor.push({ ang: i * Math.PI / 6, ph: rand(0, 6.28) });
+        }
+    }
+
+    function handlePress(x, y) {
+        try { if (bgmElement.paused) bgmElement.play(); } catch(e) {}
+
+        if (mode === "menu") {
+            for (var i = 0; i < menu_buttons.length; i++) {
+                var mb = menu_buttons[i];
+                if (x > mb.x && x < mb.x + mb.w && y > mb.y && y < mb.y + mb.h) {
+                    startGame(mb.id); return;
+                }
+            }
+        } else if (mode === "levelintro") {
+            if (intro_step < 2) intro_step += 1;
+            else { intro_step = 0; beginStage(); }
+        } else if (mode === "levelclear") {
+            if (clear_timer > 0.6) {
+                if (stage >= 9) {
+                    mode = "victory"; clear_timer = 0;
+                    skin_unlocked = true;
+                    try { localStorage.setItem('xw_skin', '1'); } catch(e) {}
+                } else {
+                    stage += 1; initScene(); mode = "levelintro"; intro_step = 0;
+                }
+            }
+        } else if (mode === "victory") {
+            if (clear_timer > 0.8) mode = "menu";
+        } else if (mode === "over") {
+            if (over_timer > 0.6) {
+                if (game_mode === "campaign") mode = "menu";
+                else startGame("endless");
+            }
+        } else if (mode === "playing") {
+            if (pause_btn && dist(x, y, pause_btn.x, pause_btn.y) < pause_btn.r + 8) {
+                paused = !paused; dragging = false; return;
+            }
+            if (paused) {
+                if (home_btn && dist(x, y, home_btn.x, home_btn.y) < home_btn.r + 8) {
+                    quitToMenu(); return;
+                }
+                paused = false; return;
+            }
+            for (var i = 0; i < buttons.length; i++) {
+                var b = buttons[i];
+                if (dist(x, y, b.x, b.y) < b.r + 8) { useSkill(b.id); return; }
+            }
+            dragging = true; last_mouse_x = x; last_mouse_y = y;
+        } else if (mode === "upgrade") {
+            for (var i = 0; i < upgrade_options.length; i++) {
+                var cy = 280 + i * 110;
+                if (x > W / 2 - 140 && x < W / 2 + 140 && y > cy - 45 && y < cy + 45) {
+                    selectUpgrade(i); break;
+                }
+            }
+        }
+    }
+
+    function handleMove(x, y) {
+        if (mode === "playing" && !paused && dragging && player) {
+            var dx = x - last_mouse_x, dy = y - last_mouse_y;
+            last_mouse_x = x; last_mouse_y = y;
+            if (glitch_t > 0) { dx = -dx; dy = -dy; }
+            player.x += dx; player.y += dy;
+            clampPlayer();
+        }
+    }
+
+    function handleRelease() { dragging = false; }
+    function clampPlayer() {
+        var m = 20 + wall_margin;
+        player.x = Math.max(m, Math.min(W - m, player.x));
+        player.y = Math.max(70, Math.min(H - 130, player.y));
+    }
+
+    canvas.onmousedown = function(e) { handlePress(e.offsetX, e.offsetY); };
+    canvas.onmousemove = function(e) { handleMove(e.offsetX, e.offsetY); };
+    window.onmouseup = function() { handleRelease(); };
+    canvas.ontouchstart = function(e) {
+        e.preventDefault();
+        var rect = canvas.getBoundingClientRect();
+        handlePress(e.touches[0].clientX - rect.left, e.touches[0].clientY - rect.top);
+    };
+    canvas.ontouchmove = function(e) {
+        e.preventDefault();
+        var rect = canvas.getBoundingClientRect();
+        handleMove(e.touches[0].clientX - rect.left, e.touches[0].clientY - rect.top);
+    };
+    window.ontouchend = function(e) { e.preventDefault(); handleRelease(); };
+
+    window.onkeydown = function(e) {
+        var k = e.key.toLowerCase();
+        keys[k] = true;
+        if (k === "arrowup" || k === "arrowdown" || k === "arrowleft" || k === "arrowright" || k === "w" || k === "a" || k === "s" || k === "d") {
+            e.preventDefault();
+        }
+        if (k === "enter" || k === " ") {
+            if (mode === "menu") {
+                startGame("endless");
+            } else if (mode === "levelintro") {
+                if (intro_step < 2) intro_step += 1;
+                else { intro_step = 0; beginStage(); }
+            } else if (mode === "levelclear" && clear_timer > 0.6) {
+                if (stage >= 9) { mode = "victory"; clear_timer = 0; skin_unlocked = true; try { localStorage.setItem('xw_skin', '1'); } catch(e) {} }
+                else { stage += 1; initScene(); mode = "levelintro"; intro_step = 0; }
+            } else if (mode === "victory" && clear_timer > 0.8) {
+                mode = "menu";
+            } else if (mode === "over" && over_timer > 0.6) {
+                if (game_mode === "campaign") mode = "menu"; else startGame("endless");
+            } else if (mode === "playing" && k === " ") {
+                paused = !paused; dragging = false;
+            }
+            e.preventDefault();
+        }
+        if (mode === "playing") {
+            if (k === "p") { paused = !paused; dragging = false; e.preventDefault(); return; }
+            if (paused) {
+                if (k === "q") { quitToMenu(); e.preventDefault(); return; }
+                return;
+            }
+            if (k === "1") useSkill("shield");
+            if (k === "2") useSkill("invincible");
+            if (k === "3") useSkill("boost");
+            if (k === "4") useSkill("bomb");
+        }
+        if (mode === "upgrade") {
+            if (k === "1" && upgrade_options[0]) selectUpgrade(0);
+            if (k === "2" && upgrade_options[1]) selectUpgrade(1);
+            if (k === "3" && upgrade_options[2]) selectUpgrade(2);
+        }
+    };
+    window.onkeyup = function(e) {
+        keys[e.key.toLowerCase()] = false;
+    };
+
+    function quitToMenu() {
+        mode = "menu";
+        paused = false;
+        dragging = false;
+        game_mode = "endless";
+        boss = null;
+        is_boss_stage = false;
+        p_bullets = []; e_bullets = []; enemies = []; asteroids = []; particles = []; pickups = [];
+        fog_blobs = []; wall_margin = 0; glitch_t = 0; banner_t = 0;
+        try { bgmElement.pause(); } catch(e) {}
+    }
+
+    function update(dt) {
+        if (mode === "playing" && paused) return;
+        t += dt;
+        shake = Math.max(0, shake - dt * 55);
+
+        for (var i = 0; i < stars.length; i++) {
+            var s = stars[i];
+            s.y += (30 + s.z * 100) * dt * (mode === "playing" ? 1.5 : 1);
+            if (s.y > H) { s.y = -10; s.x = rand(0, W); }
+        }
+
+        for (var i = particles.length - 1; i >= 0; i--) {
+            var pt = particles[i];
+            pt.life -= dt;
+            if (pt.life <= 0) { particles.splice(i, 1); continue; }
+            if (!pt.ring) {
+                pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+                pt.vx *= 0.94; pt.vy *= 0.94;
+            }
+        }
+
+        if (mode === "over") { over_timer += dt; return; }
+        if (mode === "levelclear" || mode === "victory") { clear_timer += dt; return; }
+        if (mode !== "playing") return;
+        if (banner_t > 0) banner_t -= dt;
+
+        if (!dragging && player) {
+            var kx = 0, ky = 0;
+            if (keys["arrowleft"] || keys["a"]) kx -= 1;
+            if (keys["arrowright"] || keys["d"]) kx += 1;
+            if (keys["arrowup"] || keys["w"]) ky -= 1;
+            if (keys["arrowdown"] || keys["s"]) ky += 1;
+            if (kx !== 0 || ky !== 0) {
+                var len = Math.sqrt(kx * kx + ky * ky);
+                kx /= len; ky /= len;
+                if (glitch_t > 0) { kx = -kx; ky = -ky; }
+                var spd = player.speed * (player.boost > 0 ? 1.3 : 1.0);
+                player.x += kx * spd * dt;
+                player.y += ky * spd * dt;
+                clampPlayer();
+            }
+        }
+
+        wall_margin = 0;
+        if (game_mode === "campaign") {
+            if (hasFlag("wind")) {
+                player.x += Math.sin(t * 0.7) * 46 * dt;
+            }
+            if (hasFlag("narrow")) wall_margin = 46;
+            if (hasFlag("squeeze")) {
+                wall_margin = Math.max(wall_margin, 20 + 52 * (0.5 + 0.5 * Math.sin(t * 0.55)));
+            }
+            if (hasFlag("acid")) {
+                player.shield = Math.max(0, player.shield - dt * 1.2);
+                energy = Math.max(0, energy - 2.2 * dt);
+            }
+            if (hasFlag("invert")) {
+                if (glitch_t > 0) glitch_t -= dt;
+                else {
+                    glitch_cd -= dt;
+                    if (glitch_cd <= 0) { glitch_t = 1.8; glitch_cd = rand(6, 10); shake = Math.max(shake, 8); }
+                }
+            }
+            if (hasFlag("fog")) {
+                if (fog_blobs.length < 4 && Math.random() < dt * 0.25) {
+                    fog_blobs.push({ x: rand(0, W), y: rand(H * 0.15, H * 0.6), r: rand(70, 120), vx: rand(-18, 18), life: rand(5, 9) });
+                }
+                for (var i = fog_blobs.length - 1; i >= 0; i--) {
+                    var fb = fog_blobs[i];
+                    fb.x += fb.vx * dt; fb.life -= dt;
+                    if (fb.life <= 0) fog_blobs.splice(i, 1);
+                }
+            }
+            if (hasFlag("filters")) {
+                var bands = filterBands();
+                for (var i = 0; i < bands.length; i++) {
+                    if (bands[i].active && Math.abs(player.y - bands[i].y) < 14 && player.inv <= 0 && player.shield <= 0) {
+                        playerHit(); break;
+                    }
+                }
+            }
+            clampPlayer();
+        }
+
+        if (player.auto_shield && player.shield <= 0) {
+            player.shield = Math.min(player.shield + 0.5 * dt, 5.0);
+        }
+
+        energy = Math.min(max_energy, energy + player.energy_regen * dt);
+        player.shield = Math.max(0, player.shield - dt);
+        player.inv = Math.max(0, player.inv - dt);
+        player.boost = Math.max(0, player.boost - dt);
+
+        player.fire_cd -= dt;
+        if (player.fire_cd <= 0) {
+            player.fire_cd = player.fire_rate * (player.boost > 0 ? 0.5 : 1.0);
+            firePlayer();
+        }
+
+        if (is_boss_stage) {
+            if (boss) {
+                if (boss.state === "entering") {
+                    boss.y += 80 * dt;
+                    if (boss.y >= 140) { boss.y = 140; boss.state = "fighting"; }
+                } else if (boss.state === "fighting") {
+                    updateBossMove(dt);
+                    boss.fire_cd -= dt;
+                    if (boss.fire_cd <= 0) bossFire();
+                }
+            }
+        } else {
+            spawn_timer -= dt;
+            if (spawn_timer <= 0) {
+                if (kill_count >= kills_needed) spawnBoss();
+                else {
+                    spawnEnemy();
+                    var base = game_mode === "campaign" ? curLevel().spawn : Math.max(0.6, 1.5 - stage * 0.1);
+                    spawn_timer = base * rand(0.8, 1.2);
+                }
+            }
+            ast_spawn_timer -= dt;
+            if (ast_spawn_timer <= 0) {
+                spawnAsteroid();
+                var ast_base = game_mode === "campaign" ? Math.max(1.6, 3.6 - stage * 0.2) : Math.max(1.2, 3.5 - stage * 0.3);
+                ast_spawn_timer = ast_base * rand(0.8, 1.5);
+            }
+        }
+
+        if (Math.floor(t * 60) % 3 === 0) {
+            for (var i = 0; i < enemies.length; i++) {
+                var e1 = enemies[i];
+                if (e1.dead || e1.fusion || e1.telegraph > 0) continue;
+                for (var j = i + 1; j < enemies.length; j++) {
+                    var e2 = enemies[j];
+                    if (e2.dead || e2.fusion || e2.telegraph > 0 || e1.type !== e2.type) continue;
+                    var dx = e2.x - e1.x;
+                    var dy = e2.y - e1.y;
+                    var distance = Math.sqrt(dx*dx + dy*dy);
+                    if (distance < 180 && distance > 0) {
+                        var force = (180 - distance) / 180 * 100 * dt;
+                        var ax = (dx / distance) * force;
+                        var ay = (dy / distance) * force;
+                        e1.x += ax; e1.y += ay;
+                        e2.x -= ax; e2.y -= ay;
+                        e1.x = Math.max(e1.r, Math.min(W - e1.r, e1.x));
+                        e1.y = Math.max(-e1.r, Math.min(H + 90, e1.y));
+                        e2.x = Math.max(e2.r, Math.min(W - e2.r, e2.x));
+                        e2.y = Math.max(-e2.r, Math.min(H + 90, e2.y));
+                        if (distance < (e1.r + e2.r) * 1.2) {
+                            e1.dead = true; e2.dead = true;
+                            var fusion_hp = e1.hp + e2.hp;
+                            var fusion_r = Math.max(e1.r, e2.r) * 1.3;
+                            var mid_x = (e1.x + e2.x) / 2, mid_y = (e1.y + e2.y) / 2;
+                            enemies.push({
+                                type: "fusion", x: mid_x, y: mid_y, base_x: mid_x, r: fusion_r,
+                                hp: fusion_hp, max_hp: fusion_hp, speed: Math.min(e1.speed, e2.speed) * 0.7,
+                                score: e1.score + e2.score, xp: e1.xp + e2.xp, energy: e1.energy + e2.energy,
+                                color: "#ff0066", hit_flash: 0, dead: false, fusion: true, telegraph: 0,
+                                fire_interval: 2.8, fire_cd: 2.0, freq: 2, amp: 50, phase: rand(0, 6.28)
+                            });
+                            explode(mid_x, mid_y, "#ff0066", 10);
+                            shake = 15;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (var i = asteroids.length - 1; i >= 0; i--) {
+            var a = asteroids[i];
+            a.y += a.speed * dt;
+            a.angle += a.rot_speed * dt;
+            if (a.y > H + a.r) asteroids.splice(i, 1);
+        }
+
+        for (var i = p_bullets.length - 1; i >= 0; i--) {
+            var b = p_bullets[i];
+            if (player.homing) {
+                var target = null, min_dist = 9999;
+                for (var j = 0; j < enemies.length; j++) {
+                    if (enemies[j].telegraph > 0) continue;
+                    var d = dist(b.x, b.y, enemies[j].x, enemies[j].y);
+                    if (d < min_dist) { min_dist = d; target = enemies[j]; }
+                }
+                if (target) {
+                    var angle = Math.atan2(target.y - b.y, target.x - b.x);
+                    b.vx = Math.cos(angle) * 800; b.vy = Math.sin(angle) * 800;
+                }
+            }
+            b.x += b.vx * dt; b.y += b.vy * dt;
+            if (b.y < -24 || b.y > H + 24 || b.x < -24 || b.x > W + 24) p_bullets.splice(i, 1);
+        }
+
+        for (var i = 0; i < enemies.length; i++) {
+            var e = enemies[i];
+            if (e.dead) continue;
+            if (e.hit_flash > 0) e.hit_flash -= dt;
+            if (e.telegraph > 0) { e.telegraph -= dt; continue; }
+            var flow_mul = hasFlag("flow") ? 1.5 : 1;
+            e.y += e.speed * flow_mul * dt;
+            if (e.fusion) e.x = e.base_x + Math.sin(t * 1.2 + e.phase) * 60;
+            else if (e.type === "rhinovirus") e.x += Math.sin(t * 2.5 + e.phase) * 50 * dt;
+            else if (e.type === "coronavirus") e.x = e.base_x + Math.sin(t * e.freq + e.phase) * e.amp;
+            else e.x = e.base_x + Math.sin(t * 0.8 + e.phase) * 40;
+            if (hasFlag("wind")) e.x += Math.sin(t * 0.7) * 30 * dt;
+            e.x = Math.max(e.r, Math.min(W - e.r, e.x));
+            if (e.fire_interval > 0) {
+                e.fire_cd -= dt;
+                if (e.fire_cd <= 0 && e.y > 30 && e.y < H * 0.8) {
+                    e.fire_cd = e.fire_interval * rand(0.8, 1.2);
+                    enemyFire(e);
+                }
+            }
+        }
+        for (var i = enemies.length - 1; i >= 0; i--) {
+            if (enemies[i].y > H + 90 || enemies[i].dead) enemies.splice(i, 1);
+        }
+
+        for (var i = e_bullets.length - 1; i >= 0; i--) {
+            var b = e_bullets[i];
+            if (b.homing) {
+                var want = Math.atan2(player.y - b.y, player.x - b.x);
+                var cur = Math.atan2(b.vy, b.vx);
+                var diff = want - cur;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                var turn = Math.max(-1.6 * dt, Math.min(1.6 * dt, diff));
+                var sp = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+                b.vx = Math.cos(cur + turn) * sp; b.vy = Math.sin(cur + turn) * sp;
+            }
+            b.x += b.vx * dt; b.y += b.vy * dt;
+            if (b.y < -60 || b.y > H + 30 || b.x < -60 || b.x > W + 60) e_bullets.splice(i, 1);
+        }
+
+        for (var i = pickups.length - 1; i >= 0; i--) {
+            var pk = pickups[i];
+            pk.y += 90 * dt; pk.ph += dt * 4;
+            if (pk.y > H + 20) { pickups.splice(i, 1); continue; }
+            if (dist(player.x, player.y, pk.x, pk.y) < 26 + player.r) {
+                if (pk.kind === "heal") {
+                    player.hp = Math.min(player.max_hp, player.hp + 1);
+                    explode(pk.x, pk.y, "#4dffa8", 8);
+                } else {
+                    player.shield = 5.0;
+                    explode(pk.x, pk.y, "#4dd2ff", 8);
+                }
+                pickups.splice(i, 1);
+            }
+        }
+
+        for (var i = p_bullets.length - 1; i >= 0; i--) {
+            var b = p_bullets[i];
+            for (var j = 0; j < asteroids.length; j++) {
+                var a = asteroids[j];
+                if (dist(b.x, b.y, a.x, a.y) < a.r + b.r) {
+                    a.hp -= b.dmg;
+                    if (a.hp <= 0) {
+                        explode(a.x, a.y, "#888888", 8);
+                        asteroids.splice(j, 1);
+                    }
+                    p_bullets.splice(i, 1);
+                    break;
+                }
+            }
+        }
+
+        for (var i = p_bullets.length - 1; i >= 0; i--) {
+            var b = p_bullets[i], hit = false;
+            for (var j = 0; j < enemies.length; j++) {
+                var e = enemies[j];
+                if (e.dead || e.telegraph > 0) continue;
+                if (dist(b.x, b.y, e.x, e.y) < e.r + b.r) {
+                    e.hp -= b.dmg; e.hit_flash = 0.1;
+                    if (e.hp <= 0) killEnemy(e);
+                    if (player.explosive) {
+                        explode(b.x, b.y, "#ffaa00", 5);
+                        for (var k = 0; k < enemies.length; k++) {
+                            if (enemies[k] !== e && !enemies[k].dead && enemies[k].telegraph <= 0 && dist(b.x, b.y, enemies[k].x, enemies[k].y) < 50) {
+                                enemies[k].hp -= b.dmg * 0.5;
+                                if (enemies[k].hp <= 0) killEnemy(enemies[k]);
+                            }
+                        }
+                    }
+                    if (!player.pierce) { hit = true; break; }
+                }
+            }
+            if (!hit && boss && boss.state === "fighting") {
+                if (dist(b.x, b.y, boss.x, boss.y) < boss.r + b.r) {
+                    boss.hp -= b.dmg; boss.hit_flash = 0.1;
+                    if (boss.hp <= 0) killBoss();
+                    if (!player.pierce) hit = true;
+                }
+            }
+            if (hit) p_bullets.splice(i, 1);
+        }
+
+        for (var i = asteroids.length - 1; i >= 0; i--) {
+            var a = asteroids[i];
+            if (dist(player.x, player.y, a.x, a.y) < a.r + player.r) {
+                playerHit();
+                explode(a.x, a.y, "#888888", 8);
+                asteroids.splice(i, 1);
+                shake = 20;
+            }
+        }
+
+        for (var i = 0; i < enemies.length; i++) {
+            var e = enemies[i];
+            if (e.dead || e.telegraph > 0) continue;
+            if (dist(player.x, player.y, e.x, e.y) < e.r + player.r) {
+                var shielded = (player.inv > 0 || player.shield > 0);
+                killEnemy(e);
+                if (!shielded) playerHit();
+            }
+        }
+        if (boss && boss.state === "fighting") {
+            if (dist(player.x, player.y, boss.x, boss.y) < boss.r + player.r) {
+                if (player.inv <= 0 && player.shield <= 0) playerHit();
+            }
+            if (boss.pattern === "toxin" && boss.hp / boss.max_hp <= 0.5) {
+                if (dist(player.x, player.y, boss.x, boss.y) < 230) {
+                    player.shield = Math.max(0, player.shield - dt * 2);
+                    energy = Math.max(0, energy - 3 * dt);
+                }
+            }
+        }
+
+        for (var i = e_bullets.length - 1; i >= 0; i--) {
+            var b = e_bullets[i];
+            if (dist(player.x, player.y, b.x, b.y) < player.r + b.r) {
+                e_bullets.splice(i, 1);
+                playerHit();
+            }
+        }
+    }
+
+    function filterBands() {
+        return [
+            { y: H * 0.34, active: Math.sin(t * 0.8) > 0.25 },
+            { y: H * 0.55, active: Math.sin(t * 0.8 + 2.4) > 0.25 }
+        ];
+    }
+
+    function updateBossMove(dt) {
+        var p = boss.pattern;
+        if (p === "chain") boss.x = W / 2 + Math.sin(t * 3.0) * (W / 2 - 70);
+        else if (p === "acid") boss.x = W / 2;
+        else if (p === "neural") {
+            boss.x += Math.sin(t * 6) * 30 * dt;
+        }
+        else if (p === "final") boss.x = W / 2 + Math.sin(t * 1.8) * 110;
+        else boss.x = W / 2 + Math.sin(t * 1.5) * 90;
+        boss.x = Math.max(boss.r, Math.min(W - boss.r, boss.x));
+    }
+
+    function firePlayer() {
+        var count = player.bullet_count;
+        var base_angle = -Math.PI / 2;
+        var spread = count > 1 ? 0.15 : 0;
+        var start_angle = base_angle - (count - 1) * spread / 2;
+        for (var i = 0; i < count; i++) {
+            var angle = start_angle + i * spread;
+            p_bullets.push({
+                x: player.x, y: player.y - 12,
+                vx: Math.cos(angle) * 800, vy: Math.sin(angle) * 800,
+                r: 4, dmg: player.damage
+            });
+        }
+    }
+
+    function spawnAsteroid() {
+        var r = rand(20, 35);
+        var points = [];
+        for (var i = 0; i < 8; i++) {
+            var ang = i * Math.PI / 4;
+            var offset = rand(0.7, 1.2);
+            points.push({ x: Math.cos(ang) * r * offset, y: Math.sin(ang) * r * offset });
+        }
+        asteroids.push({
+            x: rand(r + 10, W - r - 10),
+            y: -r,
+            r: r,
+            hp: 15 + stage * 5,
+            max_hp: 15 + stage * 5,
+            speed: rand(80, 120 + stage * 10),
+            angle: 0,
+            rot_speed: rand(-1.5, 1.5),
+            points: points,
+            color: game_mode === "campaign" ? "#3d3428" : "#4a505a"
+        });
+    }
+
+    function spawnEnemy() {
+        var rnd = Math.random(), etype = "rhinovirus";
+        if (game_mode === "campaign") {
+            var w = curLevel().weights;
+            if (rnd > w[0] + w[1]) etype = "ebola";
+            else if (rnd > w[0]) etype = "coronavirus";
+        } else {
+            if (rnd > 0.85) etype = "ebola";
+            else if (rnd > 0.5) etype = "coronavirus";
+        }
+
+        var d = { "rhinovirus": { r: 13, hp: 3, speed: 165, score: 10, energy: 1, color: "#ff8a4d", xp: 5 },
+                  "coronavirus": { r: 16, hp: 8, speed: 110, score: 25, energy: 2, color: "#c76bff", xp: 15, fire: 3.2 },
+                  "ebola": { r: 26, hp: 25, speed: 62, score: 80, energy: 5, color: "#ff4d7d", xp: 30, fire: 4.0 } }[etype];
+
+        var x = rand(40, W - 40);
+        var hp_scale = game_mode === "campaign" ? 1 + (stage - 1) * 0.25 : 1 + (stage - 1) * 0.4;
+        var spd_scale = game_mode === "campaign" ? 1 + (stage - 1) * 0.06 : 1 + (stage - 1) * 0.1;
+
+        var e = {
+            type: etype, x: x, base_x: x, y: -d.r - 20, r: d.r,
+            hp: d.hp * hp_scale, max_hp: d.hp * hp_scale,
+            speed: d.speed * spd_scale, score: d.score, xp: d.xp,
+            energy: d.energy, color: d.color, hit_flash: 0, dead: false, fusion: false, telegraph: 0,
+            fire_interval: d.fire || 0, fire_cd: (d.fire || 1) * rand(0.5, 1),
+            freq: rand(0.9, 1.7), amp: rand(30, 80), phase: rand(0, 6.28)
+        };
+        if (hasFlag("ambush") && Math.random() < 0.45) {
+            var side = Math.random() < 0.5;
+            e.x = side ? e.r + 24 : W - e.r - 24;
+            e.base_x = e.x;
+            e.y = rand(H * 0.18, H * 0.45);
+            e.telegraph = 0.8;
+            e.speed *= 1.35;
+        }
+        enemies.push(e);
+    }
+
+    function spawnBoss() {
+        is_boss_stage = true; enemies = []; asteroids = []; e_bullets = []; shake = 15;
+        if (game_mode === "campaign") {
+            var B = curLevel().boss;
+            boss = {
+                type: "boss", name: B.name, pattern: B.pattern, x: W / 2, y: -100, r: B.r,
+                hp: B.hp, max_hp: B.hp, state: "entering", fire_cd: 2.5, hit_flash: 0,
+                burst: 0, phase: 1
+            };
+        } else {
+            var hp = 150 + stage * 150;
+            var boss_name = ["Alpha", "Beta", "Gamma", "Delta", "Omicron", "Zeta", "Omega"][(stage - 1) % 7];
+            boss = {
+                type: "boss", name: "病毒聚合体 - " + boss_name, pattern: "endless", x: W / 2, y: -100, r: 45,
+                hp: hp, max_hp: hp, state: "entering", fire_cd: 2.5, hit_flash: 0,
+                burst: 0, phase: 1
+            };
+        }
+    }
+
+    function eShoot(x, y, ang, spd, r, color, homing) {
+        e_bullets.push({ x: x, y: y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, r: r, color: color, homing: !!homing });
+    }
+
+    function bossFire() {
+        var hp_ratio = boss.hp / boss.max_hp;
+        var p = boss.pattern;
+        var aim = Math.atan2(player.y - boss.y, player.x - boss.x);
+        var i, a;
+
+        if (p === "endless") {
+            var spd = 150 + stage * 8;
+            if (hp_ratio > 0.5) {
+                for (i = -3; i <= 3; i++) eShoot(boss.x, boss.y + 20, aim + i * 0.15, spd, 6, "#ff4d7d");
+                boss.fire_cd = 2.2;
+            } else {
+                for (i = 0; i < 12; i++) eShoot(boss.x, boss.y, i * Math.PI / 6 + t * 2, spd * 0.8, 5, "#ffaa00");
+                eShoot(boss.x, boss.y, aim, spd * 1.2, 8, "#ffffff");
+                boss.fire_cd = 1.8;
+            }
+            return;
+        }
+
+        var bs = curLevel().bullet;
+
+        if (p === "spread_slow") {
+            for (i = -2; i <= 2; i++) eShoot(boss.x, boss.y + 16, aim + i * 0.28, 110 * bs, 6, "#f0c8a0");
+            boss.fire_cd = 2.6;
+        } else if (p === "airwave") {
+            var n = hp_ratio > 0.5 ? 12 : 18;
+            for (i = 0; i < n; i++) eShoot(boss.x, boss.y, i * Math.PI * 2 / n + t, 130 * bs, 6, "#ff9eb8");
+            for (i = 0; i < 3; i++) {
+                var gx = rand(40, W - 40);
+                eShoot(gx, boss.y + 30, Math.PI / 2, 240 * bs, 5, "#ffd6e2");
+            }
+            boss.fire_cd = hp_ratio > 0.5 ? 2.2 : 1.7;
+        } else if (p === "chain") {
+            boss.burst += 1;
+            for (i = -1; i <= 1; i++) eShoot(boss.x, boss.y + 14, aim + i * 0.12, 230 * bs, 6, "#ff4d5e");
+            if (boss.burst % 3 === 0) {
+                for (i = 0; i < 8; i++) eShoot(boss.x, boss.y, i * Math.PI / 4 + t, 95 * bs, 8, "#c22736");
+            }
+            boss.fire_cd = 1.3;
+        } else if (p === "acid") {
+            for (i = -2; i <= 2; i++) eShoot(boss.x, boss.y + 18, aim + i * 0.22, 160 * bs, 7, "#a8e04d");
+            boss.burst += 1;
+            if (boss.burst % 2 === 0) {
+                for (i = 0; i < 2; i++) {
+                    var lx = boss.x + rand(-90, 90);
+                    enemies.push({
+                        type: "lesion", x: lx, base_x: lx, y: boss.y + 40, r: 10,
+                        hp: 6, max_hp: 6, speed: 70, score: 15, xp: 8, energy: 1,
+                        color: "#7da33a", hit_flash: 0, dead: false, fusion: false, telegraph: 0,
+                        fire_interval: 0, fire_cd: 1, freq: 1.2, amp: 30, phase: rand(0, 6.28)
+                    });
+                }
+            }
+            boss.fire_cd = 2.1;
+        } else if (p === "split") {
+            var nn = hp_ratio > 0.5 ? 10 : 14;
+            for (i = 0; i < nn; i++) eShoot(boss.x, boss.y, i * Math.PI * 2 / nn + t * 1.6, 140 * bs, 6, "#e8a86b");
+            boss.burst += 1;
+            if (boss.burst % 3 === 0) {
+                for (i = 0; i < 3; i++) {
+                    var px = boss.x + rand(-100, 100);
+                    enemies.push({
+                        type: "rhinovirus", x: px, base_x: px, y: boss.y + 30, r: 10,
+                        hp: 5, max_hp: 5, speed: 150, score: 10, xp: 6, energy: 1,
+                        color: "#d98f4d", hit_flash: 0, dead: false, fusion: false, telegraph: 0.5,
+                        fire_interval: 0, fire_cd: 1, freq: 1.5, amp: 40, phase: rand(0, 6.28)
+                    });
+                }
+            }
+            boss.fire_cd = 1.9;
+        } else if (p === "toxin") {
+            if (hp_ratio > 0.5) {
+                for (i = -3; i <= 3; i++) eShoot(boss.x, boss.y + 16, aim + i * 0.2, 170 * bs, 6, "#c86b4d");
+                boss.fire_cd = 2.0;
+            } else {
+                if (boss.phase === 1) { boss.phase = 2; shake = 18; explode(boss.x, boss.y, "#8fe04d", 24); }
+                for (i = 0; i < 14; i++) eShoot(boss.x, boss.y, i * Math.PI / 7 + t * 1.2, 150 * bs, 6, "#8fe04d");
+                eShoot(boss.x, boss.y, aim, 250 * bs, 8, "#d0ff6b");
+                boss.fire_cd = 1.6;
+            }
+        } else if (p === "barrier") {
+            for (i = 0; i < 12; i++) eShoot(boss.x, boss.y, i * Math.PI / 6 + t, 170 * bs, 5, "#8fd8e8");
+            for (i = 0; i < 12; i++) eShoot(boss.x, boss.y, i * Math.PI / 6 + t + 0.26, 110 * bs, 5, "#5aa8c0");
+            boss.burst += 1;
+            if (boss.burst % 4 === 0) {
+                for (i = -1; i <= 1; i++) eShoot(boss.x, boss.y, aim + i * 0.35, 80 * bs, 11, "#d8f4ff");
+            }
+            boss.fire_cd = 1.8;
+        } else if (p === "neural") {
+            explode(boss.x, boss.y, "#c0d0ff", 10);
+            boss.x = rand(70, W - 70); boss.y = rand(90, 230);
+            explode(boss.x, boss.y, "#c0d0ff", 10);
+            for (i = 0; i < 5; i++) eShoot(boss.x, boss.y, aim + (i - 2) * 0.5, 210 * bs, 5, "#c0d0ff", true);
+            if (hp_ratio <= 0.5) {
+                for (i = 0; i < 8; i++) eShoot(boss.x, boss.y, i * Math.PI / 4 + t * 2, 260 * bs, 4, "#ffffff");
+            }
+            boss.fire_cd = hp_ratio > 0.5 ? 1.2 : 0.95;
+        } else if (p === "final") {
+            if (hp_ratio > 0.66) {
+                boss.phase = 1;
+                for (i = -2; i <= 2; i++) eShoot(boss.x, boss.y + 16, aim + i * 0.25, 180 * bs, 6, "#ff6b8a");
+                for (i = 0; i < 8; i++) eShoot(boss.x, boss.y, i * Math.PI / 4 + t * 1.5, 130 * bs, 6, "#ff0066");
+                boss.fire_cd = 1.5;
+            } else if (hp_ratio > 0.33) {
+                if (boss.phase !== 2) { boss.phase = 2; shake = 20; e_bullets = []; explode(boss.x, boss.y, "#ffd24d", 30); player.inv = Math.max(player.inv, 1.0); }
+                boss.burst += 1;
+                var rot = boss.burst % 4;
+                if (rot === 0) { for (i = 0; i < 16; i++) eShoot(boss.x, boss.y, i * Math.PI / 8 + t, 150 * bs, 6, "#ff9eb8"); }
+                else if (rot === 1) { for (i = -2; i <= 2; i++) eShoot(boss.x, boss.y, aim + i * 0.12, 250 * bs, 6, "#ff4d5e"); }
+                else if (rot === 2) {
+                    for (i = 0; i < 12; i++) eShoot(boss.x, boss.y, i * Math.PI / 6 + t, 170 * bs, 5, "#8fd8e8");
+                    for (i = 0; i < 12; i++) eShoot(boss.x, boss.y, i * Math.PI / 6 + t + 0.26, 110 * bs, 5, "#5aa8c0");
+                } else { for (i = 0; i < 5; i++) eShoot(boss.x, boss.y, aim + (i - 2) * 0.5, 210 * bs, 5, "#c0d0ff", true); }
+                boss.fire_cd = 1.2;
+            } else {
+                if (boss.phase !== 3) { boss.phase = 3; shake = 25; e_bullets = []; explode(boss.x, boss.y, "#ffffff", 40); player.inv = Math.max(player.inv, 1.2); }
+                for (i = 0; i < 20; i++) eShoot(boss.x, boss.y, i * Math.PI / 10 + t * 2.2, 160 * bs, 5, "#ffd24d");
+                boss.burst += 1;
+                if (boss.burst % 3 === 0) {
+                    var gap = Math.floor(rand(1, 8));
+                    for (i = 0; i < 9; i++) {
+                        if (i === gap || i === gap + 1) continue;
+                        eShoot(20 + i * (W - 40) / 8, 60, Math.PI / 2, 200 * bs, 7, "#ff6bff");
+                    }
+                }
+                eShoot(boss.x, boss.y, aim, 280 * bs, 9, "#ffffff");
+                boss.fire_cd = 1.1;
+            }
+        }
+    }
+
+    function enemyFire(e) {
+        var ang = Math.atan2(player.y - e.y, player.x - e.x);
+        var spd = 160 + Math.min(t * 1.5, 80);
+        if (game_mode === "campaign") spd = (150 + stage * 10) * curLevel().bullet;
+
+        if (e.fusion) {
+            for (var k = 0; k < 8; k++) {
+                eShoot(e.x, e.y, k * Math.PI / 4 + t, spd * 0.7, 6, "#ff0066");
+            }
+        } else if (e.type === "coronavirus") {
+            for (var k = -2; k <= 2; k++) {
+                eShoot(e.x, e.y + e.r * 0.5, ang + k * 0.25, spd * 0.8, 6, "#ff6b8a");
+            }
+        } else {
+            eShoot(e.x, e.y + e.r * 0.5, ang, spd, 5, "#ff5a7a");
+        }
+    }
+
+    function spawnPickup(x, y, kind) {
+        pickups.push({ x: x, y: y, kind: kind, ph: rand(0, 6.28) });
+    }
+
+    function killEnemy(e) {
+        if (e.dead) return;
+        e.dead = true; score += e.score;
+        energy = Math.min(max_energy, energy + e.energy);
+        xp += e.xp;
+        explode(e.x, e.y, e.fusion ? "#ff0066" : e.color, e.fusion ? 15 : 6);
+        shake = Math.min(shake + (e.fusion ? 5 : 2), 15);
+        if (!is_boss_stage) kill_count += 1;
+        if (game_mode === "campaign") {
+            var elite = e.fusion || e.type === "ebola";
+            var roll = Math.random();
+            if (roll < (elite ? 0.20 : 0.06)) spawnPickup(e.x, e.y, "heal");
+            else if (roll < (elite ? 0.34 : 0.11)) spawnPickup(e.x, e.y, "shield");
+        }
+        if (xp >= xp_next && mode === "playing") triggerUpgrade();
+    }
+
+    function killBoss() {
+        explode(boss.x, boss.y, "#ff6bff", 40);
+        score += 1000 * stage; xp += 300 + stage * 150;
+        energy = Math.min(max_energy, energy + 50);
+        player.hp = Math.min(player.max_hp, player.hp + 1);
+        if (game_mode === "campaign") {
+            organs_lit[stage - 1] = true;
+            boss = null; is_boss_stage = false;
+            e_bullets = []; enemies = []; asteroids = [];
+            mode = "levelclear"; clear_timer = 0;
+            if (score > best) { best = score; new_record = true; try { localStorage.setItem('xw_best', String(best)); } catch(e) {} }
+            return;
+        }
+        boss = null; is_boss_stage = false; stage += 1;
+        kill_count = 0; kills_needed = 15 + stage * 5;
+        spawn_timer = 2.5; ast_spawn_timer = 3.0;
+        if (xp >= xp_next) triggerUpgrade();
+    }
+
+    function explode(x, y, color, count) {
+        for (var i = 0; i < count; i++) {
+            var a = rand(0, Math.PI * 2), sp = rand(50, 200);
+            particles.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(0.3, 0.6), max: 0.6, color: color, size: rand(2, 5) });
+        }
+        particles.push({ x: x, y: y, vx: 0, vy: 0, life: 0.3, max: 0.3, color: color, size: 8, ring: true });
+    }
+
+    function useSkill(sid) {
+        var SKILLS = [
+            { id: "shield", label: "屏", cost: 30, color: "#4dd2ff" },
+            { id: "invincible", label: "噬", cost: 45, color: "#ffe14d" },
+            { id: "boost", label: "速", cost: 20, color: "#4dffa8" },
+            { id: "bomb", label: "爆", cost: 60, color: "#ff6bff" }
+        ];
+        for (var i = 0; i < SKILLS.length; i++) {
+            if (SKILLS[i].id === sid) {
+                var s = SKILLS[i];
+                if (energy < s.cost) return;
+                energy -= s.cost;
+                if (sid === "shield") player.shield = 5.0;
+                else if (sid === "invincible") player.inv = 3.0;
+                else if (sid === "boost") player.boost = 5.0;
+                else if (sid === "bomb") {
+                    shake = 20;
+                    for (var j = 0; j < enemies.length; j++) {
+                        enemies[j].hp -= 30;
+                        if (enemies[j].hp <= 0) killEnemy(enemies[j]);
+                    }
+                    for (var j = 0; j < asteroids.length; j++) {
+                        explode(asteroids[j].x, asteroids[j].y, "#888888", 6);
+                    }
+                    asteroids = [];
+                    if (boss) { boss.hp -= 100; if (boss.hp <= 0) killBoss(); }
+                    e_bullets = [];
+                    explode(W / 2, H / 2, "#ff6bff", 20);
+                }
+                return;
+            }
+        }
+    }
+
+    function playerHit() {
+        if (player.inv > 0 || player.shield > 0) return;
+        player.hp -= 1; player.inv = 2.0; shake = 15;
+        explode(player.x, player.y, "#7ef0ff", 10);
+        if (player.hp <= 0) gameOver();
+    }
+
+    function triggerUpgrade() {
+        mode = "upgrade";
+        if (FORM_EVOLUTIONS[level]) {
+            upgrade_options = FORM_EVOLUTIONS[level];
+        } else {
+            var shuffled = NORMAL_UPGRADES.slice();
+            for (var i = shuffled.length - 1; i > 0; i--) {
+                var j = Math.floor(Math.random() * (i + 1));
+                var temp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = temp;
+            }
+            upgrade_options = shuffled.slice(0, 3);
+        }
+    }
+
+    function selectUpgrade(idx) {
+        var opt = upgrade_options[idx];
+        opt.apply(player);
+        if (opt.form) player.form = opt.form;
+        level += 1; xp -= xp_next; xp_next = 150 + level * 100;
+        paused = false;
+        mode = "playing";
+    }
+
+    function gameOver() {
+        mode = "over"; over_timer = 0; shake = 25;
+        explode(player.x, player.y, "#7ef0ff", 30);
+        if (score > best) { best = score; new_record = true; try { localStorage.setItem('xw_best', String(best)); } catch(e) {} }
+    }
+
+    function drawSceneBg() {
+        var L = curLevel(), kind = L.bg.decor, i, d;
+        var g = ctx.createLinearGradient(0, 0, 0, H);
+        g.addColorStop(0, L.bg.top); g.addColorStop(1, L.bg.bottom);
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+        ctx.save();
+        if (kind === "skin") {
+            ctx.strokeStyle = "rgba(240, 200, 160, 0.16)"; ctx.fillStyle = "rgba(240, 200, 160, 0.10)"; ctx.lineWidth = 1;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i]; d.y += d.s * 0.016; if (d.y > H + 12) { d.y = -12; d.x = rand(0, W); }
+                ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            }
+        } else if (kind === "lung") {
+            ctx.strokeStyle = "rgba(255, 158, 184, 0.14)"; ctx.fillStyle = "rgba(255, 158, 184, 0.09)"; ctx.lineWidth = 2;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i]; d.y += d.s * 0.016; if (d.y > H + 24) { d.y = -24; d.x = rand(0, W); }
+                var wob = Math.sin(t * 0.8 + d.ph) * 6;
+                ctx.beginPath(); ctx.arc(d.x + wob, d.y, d.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(d.x + wob, d.y - d.r); ctx.lineTo(d.x + wob + 8, d.y - d.r - 16); ctx.stroke();
+            }
+        } else if (kind === "blood") {
+            ctx.fillStyle = "rgba(255, 77, 94, 0.20)";
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i]; d.y += d.s * 0.016; if (d.y > H + 16) { d.y = -16; d.x = rand(0, W); }
+                ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r, d.r * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+            }
+        } else if (kind === "stomach") {
+            ctx.strokeStyle = "rgba(168, 224, 77, 0.16)"; ctx.lineWidth = 2;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i];
+                ctx.beginPath();
+                for (var x = 0; x <= W; x += 12) {
+                    var yy = d.y + Math.sin(x * 0.04 + t * 1.4 + d.ph) * 9;
+                    if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+                }
+                ctx.stroke();
+            }
+        } else if (kind === "intestine") {
+            ctx.strokeStyle = "rgba(232, 168, 107, 0.20)"; ctx.lineWidth = 2;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i]; d.y += d.s * 0.016; if (d.y > H + 26) d.y = -26;
+                var bx = d.side ? W - 8 : 8, dir = d.side ? -1 : 1;
+                ctx.beginPath(); ctx.moveTo(bx, d.y); ctx.lineTo(bx + dir * d.len, d.y + 6); ctx.stroke();
+            }
+        } else if (kind === "liver") {
+            ctx.strokeStyle = "rgba(200, 107, 77, 0.16)"; ctx.lineWidth = 1.5;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i];
+                var glow = 0.5 + 0.5 * Math.sin(t * 1.2 + d.ph);
+                ctx.beginPath();
+                for (var j = 0; j < 6; j++) {
+                    var ang = j * Math.PI / 3, px = d.x + Math.cos(ang) * d.r, py = d.y + Math.sin(ang) * d.r;
+                    if (j === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                }
+                ctx.closePath(); ctx.stroke();
+                ctx.fillStyle = "rgba(255, 180, 120, " + (0.06 + glow * 0.10) + ")";
+                ctx.beginPath(); ctx.arc(d.x, d.y, 3, 0, Math.PI * 2); ctx.fill();
+            }
+        } else if (kind === "kidney") {
+            ctx.strokeStyle = "rgba(143, 216, 232, 0.16)"; ctx.lineWidth = 1;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i]; d.y += d.s * 0.016; if (d.y > H + 12) { d.y = -12; d.x = rand(0, W); }
+                ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(d.x - d.r, d.y); ctx.lineTo(d.x + d.r, d.y); ctx.stroke();
+            }
+        } else if (kind === "neural") {
+            ctx.strokeStyle = "rgba(192, 208, 255, 0.14)"; ctx.lineWidth = 1;
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i];
+                var n2 = scene_decor[(i + 3) % scene_decor.length];
+                ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(n2.x, n2.y); ctx.stroke();
+                var fl = 0.5 + 0.5 * Math.sin(t * 3 + d.ph);
+                ctx.fillStyle = "rgba(210, 224, 255, " + (0.12 + fl * 0.3) + ")";
+                ctx.beginPath(); ctx.arc(d.x, d.y, 2.5 + fl * 2, 0, Math.PI * 2); ctx.fill();
+            }
+        } else if (kind === "final") {
+            for (i = 0; i < scene_decor.length; i++) {
+                d = scene_decor[i];
+                var a2 = d.ang + t * 0.12;
+                var alpha = 0.05 + 0.06 * (0.5 + 0.5 * Math.sin(t + d.ph));
+                ctx.strokeStyle = "rgba(255, 210, 77, " + alpha + ")"; ctx.lineWidth = 8;
+                ctx.beginPath(); ctx.moveTo(W / 2, H * 0.35);
+                ctx.lineTo(W / 2 + Math.cos(a2) * H, H * 0.35 + Math.sin(a2) * H); ctx.stroke();
+            }
+        }
+        ctx.restore();
+    }
+
+    function wrapText(text, x, y, maxWidth, lineHeight) {
+        var line = '', yy = y;
+        for (var i = 0; i < text.length; i++) {
+            var test = line + text[i];
+            if (ctx.measureText(test).width > maxWidth && line) {
+                ctx.fillText(line, x, yy); line = text[i]; yy += lineHeight;
+            } else line = test;
+        }
+        if (line) ctx.fillText(line, x, yy);
+        return yy + lineHeight;
+    }
+
+    function wrapTextCentered(text, cx, y, maxWidth, lineHeight) {
+        var line = '';
+        var lines = [];
+        for (var i = 0; i < text.length; i++) {
+            var test = line + text[i];
+            if (ctx.measureText(test).width > maxWidth && line) {
+                lines.push(line);
+                line = text[i];
+            } else {
+                line = test;
+            }
+        }
+        if (line) lines.push(line);
+
+        var yy = y;
+        for (var j = 0; j < lines.length; j++) {
+            ctx.fillText(lines[j], cx, yy);
+            yy += lineHeight;
+        }
+        return yy;
+    }
+
+    function drawOrganRow(cy, r) {
+        var gap = (W - 80) / 8;
+        for (var i = 0; i < 9; i++) {
+            var cx = 40 + i * gap;
+            var lit = organs_lit[i];
+            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.fillStyle = lit ? "#ffd24d" : "#1c2636"; ctx.fill();
+            ctx.strokeStyle = lit ? "#fff2c0" : "#3a4a60"; ctx.lineWidth = 1.5; ctx.stroke();
+            ctx.fillStyle = lit ? "#4a3000" : "#6a7c94";
+            ctx.font = "bold " + fs(Math.max(10, r + 2)) + "px " + FONT;
+            ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.fillText(LEVELS[i].organ.charAt(0), cx, cy + 1);
+        }
+        ctx.textBaseline = "top";
+    }
+
+    function drawHealthBar(x, y, w, ratio, color) {
+        ratio = Math.max(0, Math.min(1, ratio));
+        ctx.fillStyle = "rgba(10, 14, 22, 0.85)";
+        ctx.fillRect(x, y, w, 4);
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w * ratio, 4);
+        ctx.strokeStyle = "rgba(255,255,255,0.35)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x, y, w, 4);
+    }
+
+    function drawLevelIntro() {
+        var L = curLevel();
+        ctx.fillStyle = "rgba(5, 7, 15, 0.88)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+
+        ctx.fillStyle = "#ffd24d";
+        ctx.font = "bold " + fs(18) + "px " + FONT;
+        ctx.fillText("防线模式 · " + L.diff, W / 2, H * 0.10);
+
+        if (intro_step === 0) {
+            ctx.fillStyle = "#eaf9ff";
+            ctx.font = "bold " + fs(34) + "px " + FONT;
+            ctx.fillText("第" + stage + "关", W / 2, H * 0.28);
+
+            ctx.fillStyle = "#ff9eb8";
+            ctx.font = "bold " + fs(26) + "px " + FONT;
+            ctx.fillText(L.name, W / 2, H * 0.38);
+
+            ctx.fillStyle = "#b0c4de";
+            ctx.font = fs(16) + "px " + FONT;
+            ctx.fillText("点击继续", W / 2, H * 0.78);
+        } else if (intro_step === 1) {
+            ctx.fillStyle = "#4dd2ff";
+            ctx.font = "bold " + fs(22) + "px " + FONT;
+            ctx.fillText("【感染态势】", W / 2, H * 0.16);
+
+            ctx.fillStyle = "#eaf9ff";
+            ctx.font = fs(16) + "px " + FONT;
+            wrapTextCentered(L.story, W / 2, H * 0.22, W - 80, fs(26));
+
+            ctx.fillStyle = "#4dffa8";
+            ctx.font = "bold " + fs(22) + "px " + FONT;
+            ctx.fillText("【免疫机制】", W / 2, H * 0.44);
+
+            ctx.fillStyle = "#eaf9ff";
+            ctx.font = fs(16) + "px " + FONT;
+            wrapTextCentered(L.mech, W / 2, H * 0.50, W - 80, fs(26));
+
+            ctx.fillStyle = "#b0c4de";
+            ctx.font = fs(14) + "px " + FONT;
+            wrapTextCentered("修复目标：" + L.repair, W / 2, H * 0.68, W - 80, fs(22));
+
+            ctx.fillStyle = "#ffd24d";
+            ctx.font = fs(16) + "px " + FONT;
+            ctx.fillText("点击继续", W / 2, H * 0.86);
+        } else {
+            ctx.fillStyle = "#ff5a7a";
+            ctx.font = "bold " + fs(24) + "px " + FONT;
+            ctx.fillText("【感染核心 BOSS】", W / 2, H * 0.16);
+
+            ctx.fillStyle = "#ffd24d";
+            ctx.font = "bold " + fs(26) + "px " + FONT;
+            ctx.fillText(L.boss.name, W / 2, H * 0.24);
+
+            ctx.fillStyle = "#eaf9ff";
+            ctx.font = fs(16) + "px " + FONT;
+            ctx.fillText("通关目标：清除 " + L.kills + " 个病毒单位后击毁感染核心", W / 2, H * 0.36);
+
+            ctx.fillStyle = "#b0c4de";
+            ctx.font = fs(15) + "px " + FONT;
+            ctx.fillText("战场道具：组织修复因子（细胞活性） / 抗体蛋白（黏膜屏障）", W / 2, H * 0.44);
+
+            drawOrganRow(H * 0.60, Math.max(8, Math.round(9 * S)));
+
+            ctx.fillStyle = "#4dffa8";
+            ctx.font = "bold " + fs(18) + "px " + FONT;
+            ctx.fillText("点击开始战斗", W / 2, H * 0.82);
+        }
+    }
+
+    function draw() {
+        ctx.fillStyle = "#05070f"; ctx.fillRect(0, 0, W, H);
+        if (game_mode === "campaign" && mode !== "menu") drawSceneBg();
+        var ox = 0, oy = 0;
+        if (shake > 0.5) { ox = rand(-shake, shake); oy = rand(-shake, shake); }
+
+        ctx.fillStyle = game_mode === "campaign" && mode !== "menu" ? "rgba(255,255,255,0.35)" : "#aaddff";
+        for (var i = 0; i < stars.length; i++) {
+            var s = stars[i]; ctx.beginPath(); ctx.arc(s.x + ox, s.y + oy, s.z, 0, Math.PI * 2); ctx.fill();
+        }
+
+        var in_field = (mode === "playing" || mode === "upgrade" || mode === "over" || mode === "levelclear");
+        if (in_field) {
+            if (game_mode === "campaign" && wall_margin > 0 && mode === "playing") {
+                var acc = curLevel().bg.accent;
+                ctx.fillStyle = "rgba(0,0,0,0.45)";
+                ctx.fillRect(0, 0, wall_margin, H); ctx.fillRect(W - wall_margin, 0, wall_margin, H);
+                ctx.strokeStyle = acc; ctx.lineWidth = 2; ctx.globalAlpha = 0.6;
+                ctx.beginPath(); ctx.moveTo(wall_margin, 0); ctx.lineTo(wall_margin, H); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(W - wall_margin, 0); ctx.lineTo(W - wall_margin, H); ctx.stroke();
+                ctx.globalAlpha = 1;
+            }
+            if (hasFlag("filters") && mode === "playing") {
+                var bands = filterBands();
+                for (var i = 0; i < bands.length; i++) {
+                    var bd = bands[i];
+                    ctx.strokeStyle = bd.active ? "#ff6b8a" : "rgba(143,216,232,0.3)";
+                    ctx.lineWidth = bd.active ? 3 : 1.5;
+                    ctx.setLineDash([8, 6]);
+                    ctx.beginPath(); ctx.moveTo(0, bd.y); ctx.lineTo(W, bd.y); ctx.stroke();
+                    ctx.setLineDash([]);
+                    if (bd.active) {
+                        ctx.fillStyle = "rgba(255, 107, 138, 0.10)";
+                        ctx.fillRect(0, bd.y - 14, W, 28);
+                    }
+                }
+            }
+
+            ctx.lineWidth = 1.5;
+            for (var i = 0; i < enemies.length; i++) {
+                var e1 = enemies[i];
+                if (e1.dead || e1.fusion || e1.telegraph > 0) continue;
+                for (var j = i + 1; j < enemies.length; j++) {
+                    var e2 = enemies[j];
+                    if (e2.dead || e2.fusion || e2.telegraph > 0 || e1.type !== e2.type) continue;
+                    var dx = e2.x - e1.x, dy = e2.y - e1.y;
+                    var distance = Math.sqrt(dx*dx + dy*dy);
+                    if (distance < 180) {
+                        var alpha = 1 - (distance / 180);
+                        ctx.strokeStyle = "rgba(255, 0, 102, " + (alpha * 0.6) + ")";
+                        ctx.beginPath();
+                        ctx.moveTo(e1.x + ox, e1.y + oy); ctx.lineTo(e2.x + ox, e2.y + oy);
+                        ctx.stroke();
+                    }
+                }
+            }
+
+            for (var i = 0; i < particles.length; i++) {
+                var pt = particles[i], a = Math.max(0, pt.life / pt.max);
+                if (pt.ring) {
+                    ctx.beginPath(); ctx.arc(pt.x + ox, pt.y + oy, pt.size * (1 + (1 - a) * 3), 0, Math.PI * 2);
+                    ctx.strokeStyle = pt.color; ctx.lineWidth = 2; ctx.stroke();
+                } else {
+                    ctx.fillStyle = pt.color;
+                    ctx.beginPath(); ctx.arc(pt.x + ox, pt.y + oy, pt.size * a, 0, Math.PI * 2); ctx.fill();
+                }
+            }
+
+            for (var i = 0; i < asteroids.length; i++) {
+                var a = asteroids[i];
+                ctx.save();
+                ctx.translate(a.x + ox, a.y + oy);
+                ctx.rotate(a.angle);
+                ctx.beginPath();
+                for (var j = 0; j < a.points.length; j++) {
+                    var p = a.points[j];
+                    if (j === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+                }
+                ctx.closePath();
+                ctx.fillStyle = a.color; ctx.fill();
+                ctx.strokeStyle = "#8899aa"; ctx.lineWidth = 2; ctx.stroke();
+                ctx.beginPath(); ctx.arc(0, 0, a.r * 0.4, 0, Math.PI * 2);
+                ctx.fillStyle = "#2a3038"; ctx.fill();
+                ctx.restore();
+                if (a.hp < a.max_hp) {
+                    drawHealthBar(a.x + ox - a.r, a.y + oy - a.r - 10, a.r * 2, a.hp / a.max_hp, "#ff8a4d");
+                }
+            }
+
+            for (var i = 0; i < enemies.length; i++) {
+                var e = enemies[i], x = e.x + ox, y = e.y + oy, r = e.r;
+                if (e.telegraph > 0) {
+                    if (Math.sin(t * 16) > 0) {
+                        ctx.strokeStyle = "#ff5a7a"; ctx.lineWidth = 2;
+                        ctx.beginPath(); ctx.arc(x, y, r + 6, 0, Math.PI * 2); ctx.stroke();
+                        ctx.fillStyle = "rgba(255, 90, 122, 0.25)";
+                        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+                    }
+                    continue;
+                }
+                ctx.fillStyle = e.hit_flash > 0 ? "#ffffff" : e.color;
+                ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1;
+
+                if (e.fusion) {
+                    ctx.shadowBlur = 10; ctx.shadowColor = "#ff0066";
+                    ctx.beginPath();
+                    for (var j = 0; j < 12; j++) {
+                        var ang = j * Math.PI / 6 + t * 1.5;
+                        var px = x + Math.cos(ang) * (r + 8), py = y + Math.sin(ang) * (r + 8);
+                        ctx.moveTo(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+                        ctx.lineTo(px, py);
+                    }
+                    ctx.strokeStyle = "#ff0066"; ctx.lineWidth = 3; ctx.stroke();
+                    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = "#330000"; ctx.beginPath(); ctx.arc(x, y, r * 0.6, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = "#ff0066"; ctx.beginPath(); ctx.arc(x, y, r * 0.3, 0, Math.PI * 2); ctx.fill();
+                    ctx.shadowBlur = 0;
+                } else if (e.type === "lesion") {
+                    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = "#3d5218"; ctx.beginPath(); ctx.arc(x, y, r * 0.5, 0, Math.PI * 2); ctx.fill();
+                } else {
+                    if (e.type === "rhinovirus") {
+                        ctx.beginPath();
+                        for (var j = 0; j < 6; j++) {
+                            var ang = j * Math.PI / 3 + t, px = x + Math.cos(ang) * r, py = y + Math.sin(ang) * r;
+                            if (j === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                        }
+                        ctx.closePath(); ctx.fill(); ctx.stroke();
+                        ctx.fillStyle = "#ffccaa"; ctx.beginPath(); ctx.arc(x, y, r * 0.4, 0, Math.PI * 2); ctx.fill();
+                    } else if (e.type === "coronavirus") {
+                        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                        ctx.fillStyle = "#ffccff";
+                        for (var j = 0; j < 8; j++) {
+                            var ang = j * Math.PI / 4 + t * 0.5;
+                            ctx.beginPath(); ctx.arc(x + Math.cos(ang) * (r + 4), y + Math.sin(ang) * (r + 4), 3, 0, Math.PI * 2); ctx.fill();
+                        }
+                        ctx.fillStyle = "#4a0055"; ctx.beginPath(); ctx.arc(x, y, r * 0.5, 0, Math.PI * 2); ctx.fill();
+                    } else {
+                        ctx.beginPath(); ctx.ellipse(x, y, r * 0.6, r * 1.3, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                        ctx.fillStyle = "#220000";
+                        ctx.beginPath(); ctx.ellipse(x, y - r * 0.6, r * 0.4, r * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+                        ctx.beginPath(); ctx.ellipse(x, y + r * 0.6, r * 0.4, r * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+                    }
+                }
+                if (e.hp < e.max_hp) {
+                    drawHealthBar(x - r, y - r - 12, r * 2, e.hp / e.max_hp, e.fusion ? "#ff0066" : "#ff5a7a");
+                }
+            }
+
+            if (boss) {
+                var x = boss.x + ox, y = boss.y + oy, r = boss.r;
+                var bcolor = game_mode === "campaign" ? curLevel().bg.accent : "#ff4d7d";
+                if (boss.pattern === "final") bcolor = boss.phase === 3 ? "#ffffff" : (boss.phase === 2 ? "#ffd24d" : "#ff6b8a");
+                if (boss.pattern === "toxin" && boss.hp / boss.max_hp <= 0.5) {
+                    ctx.fillStyle = "rgba(143, 224, 77, 0.10)";
+                    ctx.beginPath(); ctx.arc(x, y, 230, 0, Math.PI * 2); ctx.fill();
+                    ctx.strokeStyle = "rgba(143, 224, 77, 0.4)"; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(x, y, 230, 0, Math.PI * 2); ctx.stroke();
+                }
+                ctx.fillStyle = boss.hit_flash > 0 ? "#ffffff" : bcolor;
+                ctx.shadowColor = bcolor; ctx.shadowBlur = 20;
+                for (var i = 0; i < 16; i++) {
+                    var ang = i * Math.PI / 8 + t * 0.5;
+                    ctx.beginPath(); ctx.arc(x + Math.cos(ang) * (r + 12), y + Math.sin(ang) * (r + 12), 5, 0, Math.PI * 2); ctx.fill();
+                }
+                ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2;
+                ctx.beginPath();
+                for (var i = 0; i < 8; i++) {
+                    var ang = i * Math.PI / 4 - t * 0.2, px = x + Math.cos(ang) * r * 1.1, py = y + Math.sin(ang) * r * 1.1;
+                    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                }
+                ctx.closePath(); ctx.fill(); ctx.stroke();
+                ctx.fillStyle = "#330011"; ctx.beginPath(); ctx.arc(x, y, r * 0.5, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = "#ffccdd"; ctx.beginPath(); ctx.arc(x, y, r * 0.2, 0, Math.PI * 2); ctx.fill();
+                ctx.shadowBlur = 0;
+                if (boss.hp < boss.max_hp) {
+                    drawHealthBar(x - r, y + r + 14, r * 2, boss.hp / boss.max_hp, bcolor);
+                }
+            }
+
+            ctx.fillStyle = "#e0ffff";
+            for (var i = 0; i < p_bullets.length; i++) {
+                ctx.beginPath(); ctx.arc(p_bullets[i].x + ox, p_bullets[i].y + oy, p_bullets[i].r, 0, Math.PI * 2); ctx.fill();
+            }
+
+            for (var i = 0; i < e_bullets.length; i++) {
+                var b = e_bullets[i];
+                ctx.fillStyle = "#ffffff";
+                ctx.strokeStyle = b.color;
+                ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(b.x + ox, b.y + oy, b.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                if (b.homing) {
+                    ctx.strokeStyle = b.color; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(b.x + ox, b.y + oy);
+                    ctx.lineTo(b.x + ox - b.vx * 0.05, b.y + oy - b.vy * 0.05); ctx.stroke();
+                }
+            }
+
+            for (var i = 0; i < pickups.length; i++) {
+                var pk = pickups[i], px = pk.x + ox, py = pk.y + oy;
+                var bob = Math.sin(pk.ph) * 3;
+                if (pk.kind === "heal") {
+                    ctx.fillStyle = "#4dffa8";
+                    ctx.fillRect(px - 3, py - 9 + bob, 6, 18);
+                    ctx.fillRect(px - 9, py - 3 + bob, 18, 6);
+                    ctx.strokeStyle = "#d8ffe8"; ctx.lineWidth = 1;
+                    ctx.strokeRect(px - 3, py - 9 + bob, 6, 18);
+                } else {
+                    ctx.fillStyle = "#4dd2ff"; ctx.strokeStyle = "#d8f4ff"; ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    for (var j = 0; j < 6; j++) {
+                        var ang = j * Math.PI / 3 + pk.ph * 0.3;
+                        var hx = px + Math.cos(ang) * 9, hy = py + bob + Math.sin(ang) * 9;
+                        if (j === 0) ctx.moveTo(hx, hy); else ctx.lineTo(hx, hy);
+                    }
+                    ctx.closePath(); ctx.fill(); ctx.stroke();
+                }
+            }
+
+            if (player && (mode === "playing" || mode === "upgrade")) {
+                var px = player.x + ox, py = player.y + oy;
+                ctx.shadowBlur = 15;
+
+                if (player.golden) {
+                    ctx.shadowColor = "#ffd24d";
+                    ctx.fillStyle = "rgba(255, 210, 77, 0.35)";
+                    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + 42, py - 12); ctx.lineTo(px + 22, py + 20); ctx.closePath(); ctx.fill();
+                    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - 42, py - 12); ctx.lineTo(px - 22, py + 20); ctx.closePath(); ctx.fill();
+                    ctx.strokeStyle = "rgba(255, 230, 150, 0.7)"; ctx.lineWidth = 1.5;
+                    ctx.beginPath(); ctx.arc(px, py, 30 + Math.sin(t * 4) * 3, 0, Math.PI * 2); ctx.stroke();
+                }
+
+                if (player.form === 1) {
+                    ctx.shadowColor = "#5cd9ff";
+                    ctx.fillStyle = "#8ef0ff"; ctx.beginPath(); ctx.moveTo(px - 5, py + 6); ctx.lineTo(px + 5, py + 6); ctx.lineTo(px, py + 12); ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#5cd9ff"; ctx.strokeStyle = "#e0ffff"; ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    ctx.moveTo(px, py - 20); ctx.lineTo(px + 6, py - 6); ctx.lineTo(px + 18, py + 5);
+                    ctx.lineTo(px + 8, py + 5); ctx.lineTo(px + 5, py + 12); ctx.lineTo(px, py + 8);
+                    ctx.lineTo(px - 5, py + 12); ctx.lineTo(px - 8, py + 5); ctx.lineTo(px - 18, py + 5);
+                    ctx.lineTo(px - 6, py - 6); ctx.closePath(); ctx.fill(); ctx.stroke();
+                } else if (player.form === 2) {
+                    ctx.shadowColor = "#4dffa8";
+                    ctx.fillStyle = "#4dffa8"; ctx.beginPath(); ctx.moveTo(px - 8, py + 6); ctx.lineTo(px + 8, py + 6); ctx.lineTo(px, py + 18); ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#2eb87a"; ctx.strokeStyle = "#aaffdd"; ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(px, py - 22); ctx.lineTo(px + 10, py - 8); ctx.lineTo(px + 24, py + 6);
+                    ctx.lineTo(px + 10, py + 6); ctx.lineTo(px + 6, py + 14); ctx.lineTo(px, py + 10);
+                    ctx.lineTo(px - 6, py + 14); ctx.lineTo(px - 10, py + 6); ctx.lineTo(px - 24, py + 6);
+                    ctx.lineTo(px - 10, py - 8); ctx.closePath(); ctx.fill(); ctx.stroke();
+                } else if (player.form === 3) {
+                    ctx.shadowColor = "#c76bff";
+                    ctx.fillStyle = "#c76bff"; ctx.beginPath(); ctx.moveTo(px - 12, py + 8); ctx.lineTo(px + 12, py + 8); ctx.lineTo(px, py + 24); ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#9a3dff"; ctx.strokeStyle = "#eebbff"; ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(px, py - 24); ctx.lineTo(px + 14, py - 10); ctx.lineTo(px + 28, py + 8);
+                    ctx.lineTo(px + 12, py + 8); ctx.lineTo(px + 8, py + 16); ctx.lineTo(px, py + 12);
+                    ctx.lineTo(px - 8, py + 16); ctx.lineTo(px - 12, py + 8); ctx.lineTo(px - 28, py + 8);
+                    ctx.lineTo(px - 14, py - 10); ctx.closePath(); ctx.fill(); ctx.stroke();
+                } else if (player.form === 4) {
+                    ctx.shadowColor = "#ffffff";
+                    ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
+                    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + 40, py - 10); ctx.lineTo(px + 20, py + 20); ctx.closePath(); ctx.fill();
+                    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - 40, py - 10); ctx.lineTo(px - 20, py + 20); ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#ffe14d"; ctx.beginPath(); ctx.moveTo(px - 15, py + 10); ctx.lineTo(px + 15, py + 10); ctx.lineTo(px, py + 30); ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.moveTo(px, py - 26); ctx.lineTo(px + 16, py - 12); ctx.lineTo(px + 32, py + 10);
+                    ctx.lineTo(px + 14, py + 10); ctx.lineTo(px + 10, py + 18); ctx.lineTo(px, py + 14);
+                    ctx.lineTo(px - 10, py + 18); ctx.lineTo(px - 14, py + 10); ctx.lineTo(px - 32, py + 10);
+                    ctx.lineTo(px - 16, py - 12); ctx.closePath(); ctx.fill(); ctx.stroke();
+                }
+
+                if (player.shield > 0) { ctx.strokeStyle = "#4dd2ff"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(px, py, 35, 0, Math.PI * 2); ctx.stroke(); }
+                if (player.inv > 0) { ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px, py, 28, 0, Math.PI * 2); ctx.stroke(); }
+            }
+            ctx.shadowBlur = 0;
+
+            if (game_mode === "campaign" && mode === "playing") {
+                for (var i = 0; i < fog_blobs.length; i++) {
+                    var fb = fog_blobs[i];
+                    var fa = Math.min(1, fb.life / 2) * 0.75;
+                    var fg = ctx.createRadialGradient(fb.x, fb.y, 6, fb.x, fb.y, fb.r);
+                    fg.addColorStop(0, "rgba(58, 74, 40, " + fa + ")");
+                    fg.addColorStop(1, "rgba(58, 74, 40, 0)");
+                    ctx.fillStyle = fg;
+                    ctx.beginPath(); ctx.arc(fb.x, fb.y, fb.r, 0, Math.PI * 2); ctx.fill();
+                }
+                if (glitch_t > 0) {
+                    ctx.fillStyle = "rgba(255, 0, 102, 0.06)"; ctx.fillRect(0, 0, W, H);
+                    for (var i = 0; i < 4; i++) {
+                        var gy = rand(0, H);
+                        ctx.fillStyle = "rgba(192, 208, 255, 0.12)";
+                        ctx.fillRect(rand(-20, 0), gy, W + 40, rand(2, 8));
+                    }
+                    ctx.fillStyle = "#ff6b8a"; ctx.font = "bold " + fs(20) + "px " + FONT; ctx.textAlign = "center";
+                    if (Math.sin(t * 14) > -0.4) ctx.fillText("!! 信号紊乱 · 操作方向颠倒 !!", W / 2, H * 0.24);
+                }
+            }
+        }
+
+        ctx.textAlign = "left"; ctx.textBaseline = "top";
+        if (mode === "playing") {
+            if (boss && boss.state === "fighting") {
+                ctx.fillStyle = "#220000"; ctx.fillRect(30, 15, W - 60, 20);
+                ctx.fillStyle = "#ff4d7d"; ctx.fillRect(30, 15, (W - 60) * Math.max(0, boss.hp / boss.max_hp), 20);
+                ctx.fillStyle = "#ffffff"; ctx.font = "bold " + fs(12) + "px " + FONT; ctx.textAlign = "center";
+                var bname = boss.name;
+                if (boss.pattern === "final") bname += " · 第" + boss.phase + "阶段";
+                if (boss.pattern === "toxin" && boss.hp / boss.max_hp <= 0.5) bname += " · 暴走";
+                ctx.fillText(bname, W / 2, 20);
+            } else if (game_mode === "campaign") {
+                var L = curLevel();
+                ctx.fillStyle = "#ffd24d"; ctx.font = "bold " + fs(17) + "px " + FONT; ctx.textAlign = "center";
+                ctx.fillText("第" + stage + "关 · " + L.name, W / 2, 12);
+                var prog = Math.min(1, kill_count / kills_needed);
+                ctx.fillStyle = "#1e2837"; ctx.fillRect(W / 2 - 60, 34, 120, 6);
+                ctx.fillStyle = "#4dd2ff"; ctx.fillRect(W / 2 - 60, 34, 120 * prog, 6);
+                drawOrganRow(56, 8);
+            } else {
+                ctx.fillStyle = "#ffe14d"; ctx.font = "bold " + fs(18) + "px " + FONT; ctx.textAlign = "center"; ctx.fillText("感染区 · 第 " + stage + " 波", W / 2, 15);
+                var prog = Math.min(1, kill_count / kills_needed);
+                ctx.fillStyle = "#1e2837"; ctx.fillRect(W / 2 - 60, 38, 120, 6);
+                ctx.fillStyle = "#4dd2ff"; ctx.fillRect(W / 2 - 60, 38, 120 * prog, 6);
+            }
+
+            ctx.textAlign = "left"; ctx.fillStyle = "#eaf9ff"; ctx.font = "bold " + fs(26) + "px " + FONT; ctx.fillText(score, 20, 20);
+            ctx.fillStyle = "#1e2837"; ctx.fillRect(20, 70, 100, 8);
+            ctx.fillStyle = "#c76bff"; ctx.fillRect(20, 70, 100 * Math.min(1, xp / xp_next), 8);
+            ctx.fillStyle = "#eaf9ff"; ctx.font = "bold " + fs(14) + "px " + FONT; ctx.fillText("Lv." + level, 125, 68);
+
+            for (var i = 0; i < player.max_hp; i++) {
+                ctx.fillStyle = i < player.hp ? "#ff5a7a" : "#3a1822";
+                ctx.beginPath(); var cx = 30 + i * 22, cy = 96;
+                ctx.moveTo(cx, cy - 6); ctx.lineTo(cx + 7, cy); ctx.lineTo(cx, cy + 7); ctx.lineTo(cx - 7, cy); ctx.closePath(); ctx.fill();
+            }
+
+            ctx.fillStyle = "#0c1424"; ctx.fillRect(bar_rect.x - 2, bar_rect.y - 2, bar_rect.w + 4, bar_rect.h + 4);
+            ctx.fillStyle = "#46beff"; ctx.fillRect(bar_rect.x, bar_rect.y, bar_rect.w * Math.max(0, Math.min(1, energy / max_energy)), bar_rect.h);
+
+            for (var i = 0; i < buttons.length; i++) {
+                var b = buttons[i], afford = energy >= b.cost;
+                ctx.strokeStyle = afford ? b.color : "#334455"; ctx.fillStyle = "#0c1424"; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                ctx.fillStyle = afford ? b.color : "#334455"; ctx.font = "bold " + fs(20) + "px " + FONT; ctx.textAlign = "center"; ctx.fillText(b.label, b.x, b.y - 12);
+                ctx.fillStyle = "#96b4d2"; ctx.font = fs(12) + "px " + FONT; ctx.fillText(b.cost, b.x, b.y + 10);
+            }
+
+            if (pause_btn) {
+                ctx.fillStyle = "rgba(12, 20, 36, 0.85)";
+                ctx.strokeStyle = paused ? "#ffe14d" : "#4dd2ff";
+                ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(pause_btn.x, pause_btn.y, pause_btn.r, 0, Math.PI * 2);
+                ctx.fill(); ctx.stroke();
+                ctx.fillStyle = paused ? "#ffe14d" : "#4dd2ff";
+                if (paused) {
+                    ctx.beginPath();
+                    ctx.moveTo(pause_btn.x - 5, pause_btn.y - 7);
+                    ctx.lineTo(pause_btn.x + 8, pause_btn.y);
+                    ctx.lineTo(pause_btn.x - 5, pause_btn.y + 7);
+                    ctx.closePath(); ctx.fill();
+                } else {
+                    ctx.fillRect(pause_btn.x - 6, pause_btn.y - 7, 4, 14);
+                    ctx.fillRect(pause_btn.x + 2, pause_btn.y - 7, 4, 14);
+                }
+            }
+
+            if (banner_t > 0 && game_mode === "campaign") {
+                var ba = Math.min(1, banner_t / 0.6);
+                ctx.globalAlpha = ba;
+                ctx.fillStyle = "rgba(5, 7, 15, 0.6)"; ctx.fillRect(0, H * 0.36, W, 84);
+                ctx.fillStyle = "#ffd24d"; ctx.font = "bold " + fs(26) + "px " + FONT; ctx.textAlign = "center";
+                ctx.fillText("第" + stage + "关 · " + curLevel().name, W / 2, H * 0.36 + 16);
+                ctx.fillStyle = "#b0c4de"; ctx.font = fs(15) + "px " + FONT;
+                ctx.fillText(curLevel().diff + " · 清除病毒并击毁感染核心", W / 2, H * 0.36 + 52);
+                ctx.globalAlpha = 1;
+            }
+
+            if (paused) {
+                ctx.fillStyle = "rgba(3, 5, 12, 0.72)"; ctx.fillRect(0, 0, W, H);
+                ctx.textAlign = "center";
+                ctx.fillStyle = "#ffe14d"; ctx.font = "bold " + fs(36) + "px " + FONT;
+                ctx.fillText("免 疫 应 答 暂 停", W / 2, H * 0.36);
+                ctx.fillStyle = "#b0c4de"; ctx.font = fs(16) + "px " + FONT;
+                ctx.fillText("点击空白处或按 P / 空格继续", W / 2, H * 0.36 + 44);
+
+                if (home_btn) {
+                    ctx.fillStyle = "#1a0d14";
+                    ctx.strokeStyle = "#ff9eb8";
+                    ctx.lineWidth = 2.5;
+                    ctx.beginPath(); ctx.arc(home_btn.x, home_btn.y, home_btn.r, 0, Math.PI * 2);
+                    ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = "#ff9eb8";
+                    ctx.beginPath();
+                    ctx.moveTo(home_btn.x, home_btn.y - 9);
+                    ctx.lineTo(home_btn.x + 9, home_btn.y - 1);
+                    ctx.lineTo(home_btn.x + 6, home_btn.y - 1);
+                    ctx.lineTo(home_btn.x + 6, home_btn.y + 8);
+                    ctx.lineTo(home_btn.x - 6, home_btn.y + 8);
+                    ctx.lineTo(home_btn.x - 6, home_btn.y - 1);
+                    ctx.lineTo(home_btn.x - 9, home_btn.y - 1);
+                    ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#ff9eb8"; ctx.font = "bold " + fs(14) + "px " + FONT;
+                    ctx.fillText("返回主页", home_btn.x, home_btn.y + home_btn.r + 16);
+                }
+
+                ctx.fillStyle = "#78c8f5"; ctx.font = fs(14) + "px " + FONT;
+                ctx.fillText("电脑端：P / 空格 继续 · Q 退出", W / 2, H * 0.42 + 100);
+            }
+        } else if (mode === "upgrade") {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.8)"; ctx.fillRect(0, 0, W, H);
+
+            var isForm = FORM_EVOLUTIONS[level] !== undefined;
+            var titleText = isForm ? "免疫细胞进化" : "免疫功能升级";
+            var titleColor = isForm ? "#ff6bff" : "#ffe14d";
+
+            ctx.fillStyle = titleColor; ctx.font = "bold " + fs(38) + "px " + FONT; ctx.textAlign = "center";
+            ctx.fillText(titleText, W / 2, 150);
+
+            ctx.fillStyle = "#eaf9ff"; ctx.font = fs(18) + "px " + FONT;
+            ctx.fillText(isForm ? "选择你的专属免疫进化路线" : "免疫功能等级提升至 Lv." + (level + 1), W / 2, 200);
+
+            for (var i = 0; i < upgrade_options.length; i++) {
+                var opt = upgrade_options[i], cy = 280 + i * 110;
+
+                ctx.fillStyle = "#0f172a"; ctx.strokeStyle = opt.color; ctx.lineWidth = 2;
+                ctx.beginPath();
+                var x0 = W / 2 - 140, y0 = cy - 45, w0 = 280, h0 = 90, cut = 15;
+                ctx.moveTo(x0 + cut, y0); ctx.lineTo(x0 + w0, y0); ctx.lineTo(x0 + w0, y0 + h0 - cut);
+                ctx.lineTo(x0 + w0 - cut, y0 + h0); ctx.lineTo(x0, y0 + h0); ctx.lineTo(x0, y0 + cut);
+                ctx.closePath(); ctx.fill(); ctx.stroke();
+
+                ctx.fillStyle = opt.color; ctx.font = "bold " + fs(20) + "px " + FONT; ctx.fillText(opt.name, W / 2, cy - 20);
+                ctx.fillStyle = "#b0c4de"; ctx.font = fs(16) + "px " + FONT; ctx.fillText(opt.desc, W / 2, cy + 10);
+            }
+        } else if (mode === "levelintro") {
+            drawLevelIntro();
+        } else if (mode === "menu") {
+            ctx.shadowBlur = 20; ctx.shadowColor = "#4dd2ff";
+            ctx.fillStyle = "#e6faff"; ctx.font = "bold " + fs(44) + "px " + FONT; ctx.textAlign = "center"; ctx.fillText("免疫防线", W / 2, H * 0.22);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = "#78c8f5"; ctx.font = "bold " + fs(16) + "px " + FONT; ctx.fillText("人 体 免 疫 系 统 模 拟", W / 2, H * 0.22 + 40);
+            ctx.fillStyle = "#bee1ff"; ctx.font = fs(15) + "px " + FONT;
+            ctx.fillText("拖动操控 · 自动清除 · 同种病毒聚集变异", W / 2, H * 0.42);
+            ctx.fillText("选择作战模式", W / 2, H * 0.42 + 24);
+            ctx.fillStyle = "#78c8f5"; ctx.font = fs(14) + "px " + FONT;
+            ctx.fillText("电脑端：方向键 / WASD 移动 · 1-4 技能 · P / 空格 暂停", W / 2, H * 0.42 - 22);
+
+            for (var i = 0; i < menu_buttons.length; i++) {
+                var mb = menu_buttons[i];
+                ctx.fillStyle = "#0f172a"; ctx.strokeStyle = mb.color; ctx.lineWidth = 2;
+                ctx.beginPath();
+                var x0 = mb.x, y0 = mb.y, w0 = mb.w, h0 = mb.h, cut = 12;
+                ctx.moveTo(x0 + cut, y0); ctx.lineTo(x0 + w0, y0); ctx.lineTo(x0 + w0, y0 + h0 - cut);
+                ctx.lineTo(x0 + w0 - cut, y0 + h0); ctx.lineTo(x0, y0 + h0); ctx.lineTo(x0, y0 + cut);
+                ctx.closePath(); ctx.fill(); ctx.stroke();
+                ctx.fillStyle = mb.color; ctx.font = "bold " + fs(22) + "px " + FONT; ctx.fillText(mb.title, W / 2, mb.y + 10);
+                ctx.fillStyle = "#b0c4de"; ctx.font = fs(14) + "px " + FONT; ctx.fillText(mb.sub, W / 2, mb.y + 38);
+            }
+
+            ctx.fillStyle = "#96c3e6"; ctx.font = fs(13) + "px " + FONT;
+            ctx.fillText("最高清除积分：" + best, W / 2, H * 0.80);
+        } else if (mode === "levelclear") {
+            ctx.fillStyle = "rgba(2, 6, 12, 0.78)"; ctx.fillRect(0, 0, W, H);
+            ctx.textAlign = "center";
+            ctx.fillStyle = "#4dffa8"; ctx.font = "bold " + fs(36) + "px " + FONT;
+            ctx.fillText("防线光复", W / 2, H * 0.28);
+            ctx.fillStyle = "#ffd24d"; ctx.font = "bold " + fs(22) + "px " + FONT;
+            ctx.fillText(curLevel().repair, W / 2, H * 0.38);
+            ctx.fillStyle = "#b0c4de"; ctx.font = fs(16) + "px " + FONT;
+            ctx.fillText("清除积分：" + score, W / 2, H * 0.50);
+            drawOrganRow(H * 0.60, Math.max(8, Math.round(9 * S)));
+            ctx.fillStyle = "#eaf9ff"; ctx.font = fs(18) + "px " + FONT;
+            ctx.fillText(stage >= 9 ? "点击进入终极结算" : "点击进入下一关", W / 2, H * 0.80);
+        } else if (mode === "victory") {
+            ctx.fillStyle = "rgba(2, 6, 12, 0.82)"; ctx.fillRect(0, 0, W, H);
+            ctx.textAlign = "center";
+            ctx.fillStyle = "#ffd24d"; ctx.font = "bold " + fs(40) + "px " + FONT;
+            ctx.fillText("免 疫 胜 利", W / 2, H * 0.30);
+            ctx.fillStyle = "#eaf9ff"; ctx.font = fs(18) + "px " + FONT;
+            ctx.fillText("九大防线全部光复，免疫中枢重建稳态", W / 2, H * 0.42);
+            ctx.fillStyle = "#4dffa8"; ctx.font = "bold " + fs(24) + "px " + FONT;
+            ctx.fillText("最终清除积分：" + score, W / 2, H * 0.52);
+            if (new_record) {
+                ctx.fillStyle = "#ffe14d"; ctx.font = "bold " + fs(20) + "px " + FONT;
+                ctx.fillText("新纪录！", W / 2, H * 0.60);
+            }
+            ctx.fillStyle = "#b0c4de"; ctx.font = fs(16) + "px " + FONT;
+            ctx.fillText("点击返回主页", W / 2, H * 0.80);
+        } else if (mode === "over") {
+            ctx.fillStyle = "rgba(2, 6, 12, 0.82)"; ctx.fillRect(0, 0, W, H);
+            ctx.textAlign = "center";
+            ctx.fillStyle = "#ff5a7a"; ctx.font = "bold " + fs(40) + "px " + FONT;
+            ctx.fillText("免疫防线失守", W / 2, H * 0.30);
+            ctx.fillStyle = "#eaf9ff"; ctx.font = fs(18) + "px " + FONT;
+            ctx.fillText("最终清除积分：" + score, W / 2, H * 0.44);
+            if (new_record) {
+                ctx.fillStyle = "#ffe14d"; ctx.font = "bold " + fs(20) + "px " + FONT;
+                ctx.fillText("新纪录！", W / 2, H * 0.52);
+            }
+            ctx.fillStyle = "#b0c4de"; ctx.font = fs(16) + "px " + FONT;
+            ctx.fillText(game_mode === "campaign" ? "点击返回主页" : "点击重新开始", W / 2, H * 0.80);
+        }
+    }
+
+    var last_time = 0;
+    function loop(ts) {
+        if (!last_time) last_time = ts;
+        var dt = Math.min(0.05, (ts - last_time) / 1000);
+        last_time = ts;
+        update(dt);
+        draw();
+        requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    window.onresize = function() {
+        W = Math.min(window.innerWidth, 480);
+        H = window.innerHeight;
+        canvas.width = W; canvas.height = H;
+        S = Math.min(W, H) / 480;
+        layoutUI();
+    };
+};
+</script>
+</body>
+</html>
